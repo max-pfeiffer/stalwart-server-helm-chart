@@ -221,6 +221,12 @@ Empty when nothing is managed.
 {{- define "stalwart.configPlan" -}}
 {{- $f := .Values.features -}}
 {{- $ops := list -}}
+{{- /* Default domain first, so SystemSettings can reference it as #default-domain.
+       upsert with only the name creates it if missing and leaves an existing
+       domain's settings untouched. */ -}}
+{{- with $f.defaultDomain -}}
+{{- $ops = append $ops (dict "@type" "upsert" "object" "Domain" "matchOn" (list "name") "value" (dict "default-domain" (dict "name" .))) -}}
+{{- end -}}
 {{- /* Singleton toggles */ -}}
 {{- if kindIs "bool" $f.spamFilter -}}
 {{- $ops = append $ops (dict "@type" "update" "object" "SpamSettings" "value" (dict "enable" $f.spamFilter)) -}}
@@ -257,13 +263,25 @@ Empty when nothing is managed.
 {{- end -}}
 {{- $ops = append $ops (dict "@type" "update" "object" "Metrics" "value" (dict "prometheus" $prom)) -}}
 {{- end -}}
+{{- /* SystemSettings is validated as a whole: defaultHostname and
+       defaultDomainId are required, so they go into the same update. */ -}}
+{{- $sys := dict -}}
+{{- with $f.hostname -}}
+{{- $_ := set $sys "defaultHostname" . -}}
+{{- end -}}
+{{- if $f.defaultDomain -}}
+{{- $_ := set $sys "defaultDomainId" "#default-domain" -}}
+{{- end -}}
 {{- /* PROXY protocol trusted networks (a Set is encoded as {"member": true}) */ -}}
 {{- if $f.proxyTrustedNetworks -}}
 {{- $nets := dict -}}
 {{- range $f.proxyTrustedNetworks -}}
 {{- $_ := set $nets . true -}}
 {{- end -}}
-{{- $ops = append $ops (dict "@type" "update" "object" "SystemSettings" "value" (dict "proxyTrustedNetworks" $nets)) -}}
+{{- $_ := set $sys "proxyTrustedNetworks" $nets -}}
+{{- end -}}
+{{- if $sys -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "SystemSettings" "value" $sys) -}}
 {{- end -}}
 {{- /* Listeners: reconcile = enabled ports exist, everything else is deleted */ -}}
 {{- if $f.manageListeners -}}
@@ -367,6 +385,9 @@ Validate values that would otherwise produce a broken deployment.
 {{- if not (has . (list "peer" "xForwardedFor" "forwarded")) }}
 {{- fail (printf "features.http.clientIpSource must be peer, xForwardedFor or forwarded (got %q)" .) }}
 {{- end }}
+{{- end }}
+{{- if or (and .Values.features.hostname (not .Values.features.defaultDomain)) (and .Values.features.defaultDomain (not .Values.features.hostname)) }}
+{{- fail "features.hostname and features.defaultDomain must be set together: Stalwart requires both in SystemSettings." }}
 {{- end }}
 {{- if and .Values.features.prometheusMetrics.password .Values.features.prometheusMetrics.existingSecret }}
 {{- fail "features.prometheusMetrics: set either password or existingSecret, not both" }}

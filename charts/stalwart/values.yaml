@@ -244,9 +244,20 @@ features:
     # (Http.forwardedHops). Empty: unmanaged.
     forwardedHops: ""
 
+  # -- Server hostname (SystemSettings.defaultHostname), e.g.
+  # `mail.example.org`. Set together with `defaultDomain`. Empty: unmanaged.
+  hostname: ""
+  # -- Default mail domain, e.g. `example.org`. The chart creates the Domain if
+  # it is missing (existing domains are left as they are) and sets it as
+  # SystemSettings.defaultDomainId. Set together with `hostname`. Empty:
+  # unmanaged.
+  defaultDomain: ""
+
   # -- Networks allowed to send the PROXY protocol header
   # (SystemSettings.proxyTrustedNetworks), e.g. your load balancer subnet.
-  # Empty: unmanaged.
+  # Empty: unmanaged. Stalwart validates the complete SystemSettings object,
+  # so on a fresh server this also needs `hostname` and `defaultDomain`
+  # (or set them once in the WebUI first).
   proxyTrustedNetworks: []
 
   # -- Manage the protocol listeners (NetworkListener objects) from

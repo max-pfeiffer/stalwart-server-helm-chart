@@ -131,6 +131,8 @@ features:
     existingSecret: stalwart-metrics   # basic-auth password; ServiceMonitor is wired up
   http:
     clientIpSource: xForwardedFor      # behind an Ingress
+  hostname: mail.example.org           # SystemSettings.defaultHostname
+  defaultDomain: example.org           # created if missing, set as default
   proxyTrustedNetworks: [10.0.0.0/16]  # LB that sends the PROXY protocol
   manageListeners: true                # protocols follow ports.*.enabled
 ports:
@@ -149,6 +151,11 @@ How the values behave:
   internal `http` listener on 8080 is always kept, because the probes, Ingress
   and metrics depend on it. One value then controls both the Kubernetes Service
   port and whether Stalwart listens.
+- **SystemSettings is validated as a whole.** Stalwart rejects any change to
+  it, such as `proxyTrustedNetworks`, until `defaultHostname` and
+  `defaultDomainId` are set. On a fresh server, set `features.hostname` and
+  `features.defaultDomain` (always together), or complete the WebUI setup
+  first.
 - **Everything else** (domains, DKIM, `SenderAuth`, tracers, webhooks, ...) goes
   into `configPlan.extraOperations` as raw plan operations. Use `upsert` or
   `update` to make them idempotent:
@@ -395,6 +402,7 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `features.spamFilter` / `.exchange` / `.hsts` / `.imapPlainTextAuth` | `null` (unmanaged) | Feature toggles |
 | `features.prometheusMetrics.enabled` | `null` | Prometheus endpoint (+ basic auth) |
 | `features.http.clientIpSource` | `""` | `peer`, `xForwardedFor`, `forwarded` |
+| `features.hostname` / `features.defaultDomain` | `""` | Server hostname and default domain (set together) |
 | `features.proxyTrustedNetworks` | `[]` | PROXY protocol trusted CIDRs |
 | `features.manageListeners` | `false` | Create/delete listeners from `ports.*.enabled` |
 | `configPlan.extraOperations` | `[]` | Raw `stalwart-cli apply` operations |

@@ -30,6 +30,8 @@ features:
   http:
     clientIpSource: xForwardedFor
     forwardedHops: 1
+  hostname: mail.example.org
+  defaultDomain: example.org
   proxyTrustedNetworks:
     - 10.0.0.0/8
   manageListeners: true

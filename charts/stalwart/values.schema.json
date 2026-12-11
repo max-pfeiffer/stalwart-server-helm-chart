@@ -724,6 +724,14 @@
         },
         "manageListeners": {
           "type": "boolean"
+        },
+        "hostname": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
+        },
+        "defaultDomain": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
         }
       }
     },
