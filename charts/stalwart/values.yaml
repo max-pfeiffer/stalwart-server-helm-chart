@@ -191,9 +191,12 @@ extraEnv: []
 #    value: Europe/Zurich
 
 # -- Sensitive environment variables rendered into the chart's Secret
-# (map of NAME: value).
+# (map of NAME: value), e.g. for a secret referenced from `dataStore.custom`
+# or `configPlan.extraOperations` with `{"@type": "EnvironmentVariable"}`.
+# Variables the chart manages are rejected: set the database password with
+# `dataStore.<type>.password` or `existingSecret`, never here.
 extraSecretEnv: {}
-#  STALWART_DB_PASSWORD: "..."
+#  STALWART_S3_SECRET_KEY: "..."
 
 # -- Additional envFrom sources, e.g. Secrets managed by External Secrets or
 # Sealed Secrets.

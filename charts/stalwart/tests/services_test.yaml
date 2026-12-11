@@ -1,0 +1,48 @@
+suite: services and availability
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: exposes the mail ports on a LoadBalancer that keeps client IPs
+    template: templates/service.yaml
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+      - notContains:
+          path: spec.ports
+          content:
+            name: http
+          any: true
+
+  - it: drops the public Service for a role group without mail ports
+    template: templates/service.yaml
+    set:
+      service.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets node drains evict unhealthy pods
+    template: templates/pdb.yaml
+    asserts:
+      - equal:
+          path: spec.unhealthyPodEvictionPolicy
+          value: AlwaysAllow
+
+  - it: creates an HPA for the StatefulSet
+    template: templates/hpa.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      autoscaling.enabled: true
+    asserts:
+      - equal:
+          path: spec.scaleTargetRef.kind
+          value: StatefulSet
+      - equal:
+          path: spec.minReplicas
+          value: 2

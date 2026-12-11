@@ -1,0 +1,78 @@
+suite: config plan
+templates:
+  - templates/config-plan-secret.yaml
+  - templates/config-plan-job.yaml
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: renders nothing while every feature is unmanaged
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders feature toggles as stalwart-cli plan operations
+    template: templates/config-plan-secret.yaml
+    set:
+      features.spamFilter: false
+      features.hostname: mail.example.org
+      features.defaultDomain: example.org
+    asserts:
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '"object":"Domain"'
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '\{"@type":"update","object":"SpamSettings","value":\{"enable":false\}\}'
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '"defaultDomainId":"#default-domain","defaultHostname":"mail.example.org"'
+
+  - it: reconciles listeners and always keeps the internal http listener
+    template: templates/config-plan-secret.yaml
+    set:
+      features.manageListeners: true
+      ports.pop3s.enabled: false
+    asserts:
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '"@type":"reconcile","matchOn":\["name"\],"object":"NetworkListener"'
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '"http":\{"bind":\{"\[::\]:8080":true\}'
+      - notMatchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '"pop3s"'
+
+  - it: runs the Job as a post-install/upgrade hook with the recovery admin
+    template: templates/config-plan-job.yaml
+    set:
+      features.spamFilter: true
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STALWART_USER
+            valueFrom:
+              secretKeyRef:
+                name: mail-stalwart
+                key: STALWART_USER
+
+  - it: uses an API key Secret instead of the recovery admin
+    template: templates/config-plan-job.yaml
+    set:
+      features.spamFilter: true
+      recoveryAdmin.enabled: false
+      configPlan.auth.existingSecret: stalwart-cli
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].envFrom[0].secretRef.name
+          value: stalwart-cli
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STALWART_USER
+          any: true

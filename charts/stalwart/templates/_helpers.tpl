@@ -491,7 +491,33 @@ Validate values that would otherwise produce a broken deployment.
 {{- if and .Values.podDisruptionBudget.enabled .Values.podDisruptionBudget.minAvailable .Values.podDisruptionBudget.maxUnavailable }}
 {{- fail "podDisruptionBudget: set either minAvailable or maxUnavailable, not both" }}
 {{- end }}
+{{- include "stalwart.validateExtraEnv" . }}
 {{- include "stalwart.validateGatewayApi" . }}
+{{- end }}
+
+{{/*
+extraEnv / extraSecretEnv must not redefine what the chart manages: a second
+definition of the same variable or Secret key has an undefined winner.
+*/}}
+{{- define "stalwart.validateExtraEnv" -}}
+{{- $chartSecretKeys := list "STALWART_RECOVERY_ADMIN" "STALWART_USER" "STALWART_PASSWORD" "STALWART_DB_PASSWORD" "METRICS_USERNAME" "STALWART_METRICS_PASSWORD" }}
+{{- $chartEnv := concat $chartSecretKeys (list "CONFIG_PATH" "STALWART_HOSTNAME" "STALWART_PUBLIC_URL" "STALWART_ROLE" "STALWART_PUSH_SHARD" "STALWART_UPDATE_ROLE_PERMISSIONS" "TOKIO_WORKER_THREADS" "STALWART_RECOVERY_MODE" "STALWART_RECOVERY_MODE_PORT" "STALWART_RECOVERY_MODE_LOG_LEVEL") }}
+{{- range $key, $_ := .Values.extraSecretEnv }}
+{{- if has $key $chartSecretKeys }}
+{{- fail (printf "extraSecretEnv.%s is managed by the chart. Use the dedicated value instead (dataStore.<type>.password/existingSecret, recoveryAdmin.*, features.prometheusMetrics.*)." $key) }}
+{{- end }}
+{{- if has $key $chartEnv }}
+{{- fail (printf "extraSecretEnv.%s is set by the chart from its own values (stalwart.*, recoveryMode.*); set it there instead." $key) }}
+{{- end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $chartEnv }}
+{{- fail (printf "extraEnv: %s is managed by the chart. Use the dedicated value instead (stalwart.*, recoveryMode.*, dataStore.<type>.password/existingSecret, recoveryAdmin.*, features.prometheusMetrics.*)." .name) }}
+{{- end }}
+{{- if hasKey $.Values.extraSecretEnv .name }}
+{{- fail (printf "extraEnv: %s is also set in extraSecretEnv; define it once." .name) }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*

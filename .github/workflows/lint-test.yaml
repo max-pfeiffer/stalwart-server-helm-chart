@@ -37,6 +37,16 @@ jobs:
       - name: Lint
         run: ct lint --config ct.yaml --all
 
+      # Template logic: guards, feature plan, Gateway API, HA settings
+      # (charts/stalwart/tests). Helm 4 verifies plugins by default, and the
+      # helm-unittest source is a git repository, which can't be verified.
+      - name: Unit tests
+        run: |
+          verify=""
+          if helm plugin install --help | grep -q -- "--verify"; then verify="--verify=false"; fi
+          helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.3.0 $verify
+          helm unittest --strict --color charts/stalwart
+
       - uses: helm/kind-action@v1
 
       # Experimental channel: includes TCPRoute and TLSRoute
