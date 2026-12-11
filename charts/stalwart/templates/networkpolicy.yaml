@@ -1,0 +1,79 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "stalwart.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "stalwart.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Public mail and HTTPS ports.
+    - ports:
+        {{- range $name := splitList " " (include "stalwart.publicPortNames" .) }}
+        {{- $p := index $.Values.ports $name }}
+        {{- if $p.enabled }}
+        - port: {{ $p.containerPort }}
+          protocol: TCP
+        {{- end }}
+        {{- end }}
+      {{- with .Values.networkPolicy.mailFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    # Plain HTTP listener: other nodes of this release, plus configured peers
+    # (ingress controller, Prometheus). The kubelet probes are not affected
+    # by NetworkPolicy.
+    - ports:
+        - port: {{ .Values.recoveryMode.enabled | ternary .Values.recoveryMode.port .Values.ports.http.containerPort }}
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "stalwart.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: test
+        {{- with .Values.networkPolicy.httpFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- with .Values.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    {{- if .Values.networkPolicy.allowAllEgress }}
+    - {}
+    {{- else }}
+    # DNS
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Outbound SMTP delivery and HTTPS (ACME, DANE/MTA-STS, webhooks)
+    - ports:
+        - port: 25
+          protocol: TCP
+        - port: 465
+          protocol: TCP
+        - port: 587
+          protocol: TCP
+        - port: 443
+          protocol: TCP
+    # Other nodes of this release
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "stalwart.selectorLabels" . | nindent 14 }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,23 @@
+# Internal Service for the plain HTTP listener (Ingress backend, metrics,
+# port-forward for administration). Never exposed outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "stalwart.httpServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: http
+  {{- with .Values.httpService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "stalwart.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.httpService.port }}
+      targetPort: http
+      protocol: TCP

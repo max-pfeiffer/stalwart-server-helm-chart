@@ -1,0 +1,25 @@
+apiVersion: v2
+name: stalwart
+description: >-
+  Production-ready Helm chart for Stalwart, an all-in-one mail and collaboration
+  server (SMTP, IMAP, POP3, JMAP, ManageSieve, CalDAV, CardDAV, WebDAV).
+type: application
+version: 0.1.0
+appVersion: "v1.2.4"
+kubeVersion: ">=1.27.0-0"
+home: https://stalw.art
+sources:
+  - https://github.com/stalwartlabs/stalwart
+keywords:
+  - stalwart
+  - mail
+  - email
+  - smtp
+  - imap
+  - jmap
+  - caldav
+  - carddav
+maintainers:
+  - name: Max Pfeiffer
+annotations:
+  artifacthub.io/license: MIT

@@ -1,0 +1,414 @@
+# Default values for the Stalwart chart.
+#
+# Stalwart v1 keeps almost all configuration (listeners, domains, TLS/ACME,
+# clustering, spam filter, ...) in its database and manages it through the
+# WebUI or `stalwart-cli`. The only file-based configuration is `config.json`,
+# which describes the DataStore. See https://stalw.art/docs/
+
+# -- Override the chart name.
+nameOverride: ""
+# -- Override the full resource name.
+fullnameOverride: ""
+
+image:
+  # -- Image registry.
+  registry: docker.io
+  # -- Image repository.
+  repository: stalwartlabs/stalwart
+  # -- Image tag. Defaults to the chart `appVersion`. Pin a full version in
+  # production and avoid floating tags such as `latest` or `v1`.
+  tag: ""
+  # -- Image digest (e.g. `sha256:...`). When set, it takes precedence over the tag.
+  digest: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Image pull secrets.
+imagePullSecrets: []
+
+# -- Number of Stalwart nodes. Keep at 1 unless `config` points at a shared
+# DataStore (PostgreSQL, MySQL, FoundationDB) and a blob store, in-memory store
+# and coordinator are configured. The chart refuses to scale a local
+# RocksDB/SQLite store beyond one replica.
+replicaCount: 1
+
+# -- Contents of `/etc/stalwart/config.json`. Only the DataStore object belongs
+# here. Reference secrets via environment variables
+# (`{"@type": "EnvironmentVariable", "variableName": "..."}`) and supply them
+# through `extraSecretEnv` or `extraEnvFrom`; never put passwords here, as this
+# is rendered into a ConfigMap.
+config:
+  "@type": RocksDb
+  path: /var/lib/stalwart
+# Example: external PostgreSQL DataStore (combine with persistence.enabled=false
+# and an STALWART_DB_PASSWORD entry in extraSecretEnv or extraEnvFrom).
+# config:
+#   "@type": PostgreSql
+#   host: postgres.database.svc.cluster.local
+#   port: 5432
+#   database: stalwart
+#   authUsername: stalwart
+#   authSecret:
+#     "@type": EnvironmentVariable
+#     variableName: STALWART_DB_PASSWORD
+
+stalwart:
+  # -- Set STALWART_HOSTNAME to the pod name. Each cluster node needs a unique
+  # hostname, which is used as the key for its node-id lease.
+  hostnameFromPodName: true
+  # -- STALWART_PUBLIC_URL: public base URL used for OAuth/OIDC/JMAP discovery
+  # and as the passkey RP ID, e.g. `https://mail.example.org`.
+  publicUrl: ""
+  # -- STALWART_ROLE: cluster role of every node in this release. It must name a
+  # role defined in the Stalwart configuration. Use one release per role.
+  role: ""
+  # -- STALWART_PUSH_SHARD: push shard served by this release (counted from 1).
+  pushShard: ""
+  # -- STALWART_UPDATE_ROLE_PERMISSIONS: add missing permissions to default roles
+  # on startup. Enable for one rollout after an upgrade, then disable.
+  updateRolePermissions: false
+  # -- TOKIO_WORKER_THREADS: network worker threads. Defaults to one per CPU.
+  workerThreads: ""
+
+# Recovery administrator (STALWART_RECOVERY_ADMIN). This credential is needed to
+# sign in the first time. It has full access in every mode while it is set, so
+# create a permanent administrator and then set `enabled: false`.
+recoveryAdmin:
+  # -- Set the STALWART_RECOVERY_ADMIN credential.
+  enabled: true
+  # -- Recovery admin username.
+  username: admin
+  # -- Recovery admin password. If empty, a random 32-character password is
+  # generated and kept across upgrades.
+  password: ""
+  # -- Use an existing Secret instead. It must contain the full
+  # `username:password` value under `existingSecretKey`.
+  existingSecret: ""
+  # -- Key in `existingSecret` that holds `username:password`.
+  existingSecretKey: STALWART_RECOVERY_ADMIN
+
+# Recovery mode starts only the WebUI/management API (plain HTTP) and no mail
+# services. Use it to repair a broken configuration.
+recoveryMode:
+  # -- Start Stalwart in recovery mode (STALWART_RECOVERY_MODE).
+  enabled: false
+  # -- Recovery listener port (STALWART_RECOVERY_MODE_PORT).
+  port: 8080
+  # -- Console log level in recovery mode (STALWART_RECOVERY_MODE_LOG_LEVEL).
+  logLevel: info
+
+# -- Additional plain environment variables (list of EnvVar objects).
+extraEnv: []
+#  - name: TZ
+#    value: Europe/Zurich
+
+# -- Sensitive environment variables rendered into the chart's Secret
+# (map of NAME: value).
+extraSecretEnv: {}
+#  STALWART_DB_PASSWORD: "..."
+
+# -- Additional envFrom sources, e.g. Secrets managed by External Secrets or
+# Sealed Secrets.
+extraEnvFrom: []
+#  - secretRef:
+#      name: stalwart-db-credentials
+
+# Network ports. `containerPort` is what Stalwart binds inside the pod; it must
+# match a NetworkListener in the Stalwart configuration. Stalwart creates these
+# listeners by default: smtp 25, submissions 465, imaps 993, pop3s 995,
+# sieve 4190, https 443 and http 8080. submission 587, imap 143 and pop3 110
+# have no default listener; add a NetworkListener before enabling them.
+ports:
+  smtp:
+    enabled: true
+    containerPort: 25
+    servicePort: 25
+  submissions:
+    enabled: true
+    containerPort: 465
+    servicePort: 465
+  submission:
+    enabled: false
+    containerPort: 587
+    servicePort: 587
+  imap:
+    enabled: false
+    containerPort: 143
+    servicePort: 143
+  imaps:
+    enabled: true
+    containerPort: 993
+    servicePort: 993
+  pop3:
+    enabled: false
+    containerPort: 110
+    servicePort: 110
+  pop3s:
+    enabled: true
+    containerPort: 995
+    servicePort: 995
+  sieve:
+    enabled: true
+    containerPort: 4190
+    servicePort: 4190
+  https:
+    enabled: true
+    containerPort: 443
+    servicePort: 443
+  # The plain HTTP listener (8080) is used for health probes, metrics and as the
+  # Ingress backend. It is never added to the public mail Service.
+  http:
+    containerPort: 8080
+
+# Public Service for the mail protocols and HTTPS. These are TCP protocols that
+# must be exposed at layer 4; an Ingress only works for HTTP.
+service:
+  # -- Service type. LoadBalancer is the usual choice for a public mail server.
+  type: LoadBalancer
+  # -- Service annotations, e.g. cloud LB settings or PROXY protocol.
+  annotations: {}
+  # -- Extra Service labels.
+  labels: {}
+  # -- `Local` keeps the real client IP, which SMTP needs for SPF, DNSBL,
+  # rate limiting and auto-ban. Only used for LoadBalancer/NodePort.
+  externalTrafficPolicy: Local
+  # -- Requested load balancer IP (if supported by the provider).
+  loadBalancerIP: ""
+  # -- Load balancer class.
+  loadBalancerClass: ""
+  # -- Restrict which source ranges may reach the load balancer.
+  loadBalancerSourceRanges: []
+  # -- Fixed node ports per port name (NodePort/LoadBalancer), e.g. `smtp: 30025`.
+  nodePorts: {}
+  # -- Session affinity.
+  sessionAffinity: None
+  # -- IP family policy (SingleStack, PreferDualStack, RequireDualStack).
+  ipFamilyPolicy: ""
+  # -- IP families.
+  ipFamilies: []
+
+# Internal ClusterIP Service for the plain HTTP listener (Ingress backend,
+# metrics, admin access via port-forward).
+httpService:
+  # -- Service port.
+  port: 8080
+  # -- Service annotations.
+  annotations: {}
+
+# Ingress for the HTTP services (WebUI, JMAP, CalDAV/CardDAV/WebDAV,
+# autodiscover), routed to the plain HTTP listener on 8080.
+ingress:
+  # -- Create an Ingress.
+  enabled: false
+  # -- IngressClass name.
+  className: ""
+  # -- Ingress annotations (e.g. cert-manager.io/cluster-issuer).
+  annotations: {}
+  # -- Ingress hosts.
+  hosts:
+    - host: mail.example.org
+      paths:
+        - path: /
+          pathType: Prefix
+  # -- TLS configuration.
+  tls: []
+  #  - secretName: mail-example-org-tls
+  #    hosts:
+  #      - mail.example.org
+
+persistence:
+  # -- Create a PersistentVolumeClaim per pod for /var/lib/stalwart. Required
+  # for the local RocksDB store. With an external DataStore an emptyDir is used
+  # instead when disabled.
+  enabled: true
+  # -- StorageClass. Empty uses the cluster default.
+  storageClass: ""
+  # -- Access modes.
+  accessModes:
+    - ReadWriteOnce
+  # -- Volume size.
+  size: 20Gi
+  # -- PVC annotations.
+  annotations: {}
+  # -- PVC labels.
+  labels: {}
+  # -- What happens to the PVCs when the StatefulSet is deleted or scaled down.
+  retentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+
+serviceAccount:
+  # -- Create a ServiceAccount.
+  create: true
+  # -- ServiceAccount name. Generated from the fullname if empty.
+  name: ""
+  # -- ServiceAccount annotations.
+  annotations: {}
+  # -- Mount the API token. Stalwart does not use the Kubernetes API.
+  automountServiceAccountToken: false
+
+# -- Pod-level security context. Compliant with the `restricted` Pod Security
+# Standard.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 2000
+  runAsGroup: 2000
+  fsGroup: 2000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container security context. NET_BIND_SERVICE is required to bind ports
+# below 1024 as a non-root user.
+containerSecurityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+    add:
+      - NET_BIND_SERVICE
+
+# -- Resource requests and limits. Size memory to your mailbox count and
+# spam-filter usage; see https://stalw.art/docs/performance/memory
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+# -- Startup probe. Generous so RocksDB recovery after an unclean shutdown is
+# not interrupted.
+startupProbe:
+  enabled: true
+  httpGet:
+    path: /healthz/live
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 30
+
+# -- Liveness probe.
+livenessProbe:
+  enabled: true
+  httpGet:
+    path: /healthz/live
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+# -- Readiness probe. /healthz/ready returns 503 while no data store is open.
+readinessProbe:
+  enabled: true
+  httpGet:
+    path: /healthz/ready
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+# -- Time for in-flight SMTP/IMAP sessions to finish on shutdown.
+terminationGracePeriodSeconds: 60
+
+# -- StatefulSet update strategy.
+updateStrategy:
+  type: RollingUpdate
+
+# -- StatefulSet pod management policy.
+podManagementPolicy: OrderedReady
+
+# -- Revision history to keep.
+revisionHistoryLimit: 5
+
+# -- Extra pod annotations.
+podAnnotations: {}
+# -- Extra pod labels.
+podLabels: {}
+
+# -- Priority class name.
+priorityClassName: ""
+# -- Node selector.
+nodeSelector: {}
+# -- Tolerations.
+tolerations: []
+# -- Affinity. Overrides `podAntiAffinityPreset` when set.
+affinity: {}
+# -- Pod anti-affinity preset used when `affinity` is empty: `soft`, `hard`
+# or `""` (none).
+podAntiAffinityPreset: soft
+# -- Topology spread constraints.
+topologySpreadConstraints: []
+
+# -- DNS policy. Mail servers rely heavily on DNS (MX, SPF, DKIM, DMARC,
+# DNSBL); consider a dedicated resolver via dnsConfig.
+dnsPolicy: ""
+# -- DNS config.
+dnsConfig: {}
+
+# -- Extra volumes.
+extraVolumes: []
+# -- Extra volume mounts for the Stalwart container.
+extraVolumeMounts: []
+# -- Init containers.
+initContainers: []
+# -- Sidecar containers.
+sidecars: []
+
+podDisruptionBudget:
+  # -- Create a PodDisruptionBudget.
+  enabled: true
+  # -- Minimum available pods. Mutually exclusive with maxUnavailable.
+  minAvailable: ""
+  # -- Maximum unavailable pods.
+  maxUnavailable: 1
+
+networkPolicy:
+  # -- Create a NetworkPolicy.
+  enabled: false
+  # -- Peers allowed to reach the HTTP listener (8080), e.g. the ingress
+  # controller and Prometheus. Pods in the same release are always allowed.
+  httpFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+  # -- Peers allowed to reach the public mail and HTTPS ports. Empty allows
+  # everyone.
+  mailFrom: []
+  # -- Allow all egress. A mail server needs to reach arbitrary hosts on port
+  # 25, DNS, ACME and its data stores. Set to false to restrict egress to DNS,
+  # SMTP (25/465/587), HTTPS (443) and `extraEgress`.
+  allowAllEgress: true
+  # -- Additional egress rules (e.g. database, S3, Redis).
+  extraEgress: []
+  # -- Additional ingress rules.
+  extraIngress: []
+
+metrics:
+  serviceMonitor:
+    # -- Create a Prometheus Operator ServiceMonitor. Enable the Prometheus
+    # metrics endpoint in Stalwart first (Settings > Telemetry > Metrics).
+    enabled: false
+    # -- Metrics path.
+    path: /metrics/prometheus
+    # -- Scrape interval.
+    interval: 30s
+    # -- Scrape timeout.
+    scrapeTimeout: 10s
+    # -- Extra labels, e.g. to match the Prometheus `serviceMonitorSelector`.
+    labels: {}
+    # -- Basic auth for the metrics endpoint (Secret with username/password keys).
+    basicAuth:
+      secretName: ""
+      usernameKey: username
+      passwordKey: password
+    # -- Metric relabelings.
+    metricRelabelings: []
+    # -- Relabelings.
+    relabelings: []
+
+tests:
+  # -- Image used by `helm test`.
+  image: docker.io/library/busybox:1.37.0

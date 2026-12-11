@@ -1,0 +1,43 @@
+name: Lint and test chart
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: azure/setup-helm@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: helm/chart-testing-action@v2
+
+      - name: Render and validate manifests
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          for f in charts/stalwart/ci/*.yaml; do
+            echo "::group::$f"
+            helm template test charts/stalwart -f "$f" \
+              | ./kubeconform -strict -summary -ignore-missing-schemas
+            echo "::endgroup::"
+          done
+
+      - name: Lint
+        run: ct lint --config ct.yaml --all
+
+      - uses: helm/kind-action@v1
+
+      - name: Install and test
+        run: ct install --config ct.yaml --all

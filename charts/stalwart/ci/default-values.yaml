@@ -1,0 +1,11 @@
+# Values used by chart-testing in CI (kind has no LoadBalancer provider).
+service:
+  type: ClusterIP
+persistence:
+  size: 1Gi
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi

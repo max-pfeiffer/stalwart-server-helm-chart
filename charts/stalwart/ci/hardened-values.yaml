@@ -1,0 +1,31 @@
+# CI: exercise NetworkPolicy, Ingress, an existing-secret style setup and
+# extra env handling.
+service:
+  type: ClusterIP
+persistence:
+  size: 1Gi
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
+stalwart:
+  publicUrl: https://mail.example.org
+recoveryAdmin:
+  password: ci-test-password
+extraSecretEnv:
+  CI_DUMMY_SECRET: dummy
+extraEnv:
+  - name: TZ
+    value: UTC
+networkPolicy:
+  enabled: true
+  allowAllEgress: false
+ingress:
+  enabled: true
+  hosts:
+    - host: mail.example.org
+      paths:
+        - path: /
+          pathType: Prefix

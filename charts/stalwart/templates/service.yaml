@@ -1,0 +1,61 @@
+{{- $publicPorts := list }}
+{{- range $name := splitList " " (include "stalwart.publicPortNames" .) }}
+{{- if (index $.Values.ports $name).enabled }}
+{{- $publicPorts = append $publicPorts $name }}
+{{- end }}
+{{- end }}
+{{- if $publicPorts }}
+# Public Service: mail protocols and HTTPS, exposed at layer 4.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "stalwart.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+    {{- with .Values.service.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if has .Values.service.type (list "LoadBalancer" "NodePort") }}
+  externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  {{- end }}
+  {{- if eq .Values.service.type "LoadBalancer" }}
+  {{- with .Values.service.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerClass }}
+  loadBalancerClass: {{ . }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  sessionAffinity: {{ .Values.service.sessionAffinity }}
+  {{- with .Values.service.ipFamilyPolicy }}
+  ipFamilyPolicy: {{ . }}
+  {{- end }}
+  {{- with .Values.service.ipFamilies }}
+  ipFamilies:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    {{- include "stalwart.selectorLabels" . | nindent 4 }}
+  ports:
+    {{- range $name := $publicPorts }}
+    {{- $p := index $.Values.ports $name }}
+    - name: {{ $name }}
+      port: {{ $p.servicePort }}
+      targetPort: {{ $name }}
+      protocol: TCP
+      {{- if and (has $.Values.service.type (list "LoadBalancer" "NodePort")) (index $.Values.service.nodePorts $name) }}
+      nodePort: {{ index $.Values.service.nodePorts $name }}
+      {{- end }}
+    {{- end }}
+{{- end }}

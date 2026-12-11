@@ -1,0 +1,44 @@
+{{- with .Values.metrics.serviceMonitor }}
+{{- if .enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "stalwart.fullname" $ }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "stalwart.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: http
+  namespaceSelector:
+    matchNames:
+      - {{ $.Release.Namespace }}
+  endpoints:
+    - port: http
+      path: {{ .path }}
+      interval: {{ .interval }}
+      scrapeTimeout: {{ .scrapeTimeout }}
+      {{- if .basicAuth.secretName }}
+      basicAuth:
+        username:
+          name: {{ .basicAuth.secretName }}
+          key: {{ .basicAuth.usernameKey }}
+        password:
+          name: {{ .basicAuth.secretName }}
+          key: {{ .basicAuth.passwordKey }}
+      {{- end }}
+      {{- with .metricRelabelings }}
+      metricRelabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .relabelings }}
+      relabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

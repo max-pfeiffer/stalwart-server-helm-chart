@@ -1,0 +1,58 @@
+Stalwart {{ include "stalwart.imageTag" . }} has been deployed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+{{- if .Values.recoveryMode.enabled }}
+
+*** RECOVERY MODE IS ENABLED ***
+Only the WebUI/management API is running on port {{ .Values.recoveryMode.port }}; no mail is being
+accepted or delivered. Set recoveryMode.enabled=false when you are done.
+{{- end }}
+
+1. Open the WebUI (admin access stays inside the cluster):
+
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "stalwart.httpServiceName" . }} 8080:{{ .Values.httpService.port }}
+     open http://localhost:8080
+{{- if .Values.recoveryAdmin.enabled }}
+
+2. Sign in with the recovery administrator:
+{{- if .Values.recoveryAdmin.existingSecret }}
+
+     kubectl -n {{ .Release.Namespace }} get secret {{ .Values.recoveryAdmin.existingSecret }} \
+       -o jsonpath='{.data.{{ .Values.recoveryAdmin.existingSecretKey }}}' | base64 -d; echo
+{{- else }}
+
+     kubectl -n {{ .Release.Namespace }} get secret {{ include "stalwart.fullname" . }} \
+       -o jsonpath='{.data.STALWART_RECOVERY_ADMIN}' | base64 -d; echo
+{{- end }}
+
+   The output is "username:password". This account has full access while it
+   is set. Create a permanent administrator, then upgrade with
+   recoveryAdmin.enabled=false.
+{{- end }}
+
+3. Configure the server in the WebUI: hostname, domains, DKIM, TLS (ACME), and
+   Settings > Network > General > proxy trusted networks if a load balancer
+   sends the PROXY protocol.
+{{- if eq .Values.service.type "LoadBalancer" }}
+
+4. Public mail endpoint (it can take a few minutes for the IP to appear):
+
+     kubectl -n {{ .Release.Namespace }} get svc {{ include "stalwart.fullname" . }} -w
+
+   Point your MX/A/AAAA records at it, and set the reverse DNS (PTR) for that
+   IP to your mail hostname.
+{{- if ne .Values.service.externalTrafficPolicy "Local" }}
+
+   WARNING: externalTrafficPolicy is "{{ .Values.service.externalTrafficPolicy }}". Stalwart will see node IPs
+   instead of client IPs, which breaks SPF checks, DNSBLs, rate limits and auto-ban.
+   Use "Local" or the PROXY protocol.
+{{- end }}
+{{- else if eq .Values.service.type "ClusterIP" }}
+
+4. service.type is ClusterIP, so the mail ports are reachable only inside the cluster.
+   Expose them at layer 4 (LoadBalancer, NodePort or an external TCP proxy).
+{{- end }}
+{{- if and (gt (int .Values.replicaCount) 1) }}
+
+Clustering: {{ .Values.replicaCount }} replicas share the "{{ index .Values.config "@type" }}" DataStore. Make sure a
+blob store, in-memory store and coordinator are configured, and that node clocks are
+synchronised (NTP).
+{{- end }}
