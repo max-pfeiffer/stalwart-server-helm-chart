@@ -8,25 +8,58 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to commit SHAs (tag in the comment), so a moved or
+# compromised tag can't change what runs. Update them together.
+
+env:
+  # Helm for chart-testing and the kind installs. The `helm` job's matrix also
+  # covers Helm 3 (bundled with Argo CD and Flux), the version release.yaml
+  # packages with; keep both in sync with release.yaml.
+  HELM4_VERSION: v4.3.2
+
 jobs:
+  # Lint and unit tests on every Helm major version users run.
+  helm:
+    name: Helm ${{ matrix.helm }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Helm 3 (Argo CD, Flux, release packaging) and Helm 4 (current CLI)
+        helm: [v3.22.2, v4.3.2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ matrix.helm }}
+
+      - name: Lint and unit tests
+        run: .github/scripts/chart-checks.sh charts/stalwart
+
   lint-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM4_VERSION }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - uses: helm/chart-testing-action@v2
+      - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
 
       - name: Render and validate manifests
         run: |
-          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          # Pinned version and checksum (from the release's CHECKSUMS file).
+          curl -sSLo kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          echo "95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  kubeconform.tar.gz" | sha256sum -c -
+          tar xzf kubeconform.tar.gz kubeconform
           for f in charts/stalwart/ci/*.yaml; do
             echo "::group::$f"
             helm template test charts/stalwart -f "$f" \
@@ -37,7 +70,7 @@ jobs:
       - name: Lint
         run: ct lint --config ct.yaml --all
 
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
 
       # Experimental channel: includes TCPRoute and TLSRoute
       # (ci/gateway-values.yaml).
@@ -75,3 +108,4 @@ jobs:
             kubectl -n "$ns" logs "$pod" -c "$container" --previous --timestamps || true
             echo "::endgroup::"
           done < restarted.tsv
+

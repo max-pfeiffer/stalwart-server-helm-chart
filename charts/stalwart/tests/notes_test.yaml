@@ -1,0 +1,38 @@
+suite: install notes
+templates:
+  - templates/NOTES.txt
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: warns that the recovery admin is reachable through the public https port
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: Stalwart's https port \\(443\\) is publicly reachable"
+      - matchRegexRaw:
+          pattern: "set\\s+recoveryAdmin.existingSecret"
+
+  - it: does not warn once the recovery admin is disabled
+    set:
+      recoveryAdmin.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "publicly reachable"
+
+  - it: does not warn when https is not public
+    set:
+      service.type: ClusterIP
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "publicly reachable"
+
+  - it: warns when restricted egress would block cluster coordination
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      replicaCount: 2
+      networkPolicy.enabled: true
+      networkPolicy.allowAllEgress: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: networkPolicy.allowAllEgress=false"

@@ -1,0 +1,131 @@
+suite: ingress, network policy and monitoring
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: routes the Ingress to the internal HTTP Service
+    template: templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.tls:
+        - secretName: mail-tls
+          hosts: [mail.example.org]
+    asserts:
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service
+          value:
+            name: mail-stalwart-http
+            port:
+              name: http
+      - equal:
+          path: spec.tls[0].secretName
+          value: mail-tls
+
+  - it: renders no Ingress by default
+    template: templates/ingress.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: opens the mail ports, and 8080 only to the release, its Jobs and configured peers
+    template: templates/networkpolicy.yaml
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.httpFrom:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+    asserts:
+      - contains:
+          path: spec.ingress[0].ports
+          content:
+            port: 25
+            protocol: TCP
+      - notExists:
+          path: spec.ingress[0].from
+      - equal:
+          path: spec.ingress[1].ports[0].port
+          value: 8080
+      - contains:
+          path: spec.ingress[1].from
+          content:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/instance: mail
+                app.kubernetes.io/component: config-plan
+      - contains:
+          path: spec.ingress[1].from
+          content:
+            namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: monitoring
+      - equal:
+          path: spec.egress
+          value:
+            - {}
+
+  - it: restricts egress to DNS, SMTP, HTTPS and the database
+    template: templates/networkpolicy.yaml
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.allowAllEgress: false
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 5432
+                protocol: TCP
+      - contains:
+          path: spec.egress[1].ports
+          content:
+            port: 25
+            protocol: TCP
+
+  - it: scrapes the HTTP Service with the chart's metrics credentials
+    template: templates/servicemonitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      features.prometheusMetrics.enabled: true
+      features.prometheusMetrics.password: m3trics
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/component"]
+          value: http
+      - equal:
+          path: spec.endpoints[0].path
+          value: /metrics/prometheus
+      - equal:
+          path: spec.endpoints[0].basicAuth
+          value:
+            username:
+              name: mail-stalwart
+              key: METRICS_USERNAME
+            password:
+              name: mail-stalwart
+              key: STALWART_METRICS_PASSWORD
+
+  - it: prefers an explicit basicAuth Secret
+    template: templates/servicemonitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.basicAuth.secretName: prom-auth
+    asserts:
+      - equal:
+          path: spec.endpoints[0].basicAuth.password.name
+          value: prom-auth
+
+  - it: scrapes without auth when metrics have no password
+    template: templates/servicemonitor.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      features.prometheusMetrics.enabled: true
+    asserts:
+      - notExists:
+          path: spec.endpoints[0].basicAuth

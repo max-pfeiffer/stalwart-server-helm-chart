@@ -191,9 +191,12 @@ extraEnv: []
 #    value: Europe/Zurich
 
 # -- Sensitive environment variables rendered into the chart's Secret
-# (map of NAME: value).
+# (map of NAME: value), e.g. for a secret referenced from `dataStore.custom`
+# or `configPlan.extraOperations` with `{"@type": "EnvironmentVariable"}`.
+# Variables the chart manages are rejected: set the database password with
+# `dataStore.<type>.password` or `existingSecret`, never here.
 extraSecretEnv: {}
-#  STALWART_DB_PASSWORD: "..."
+#  STALWART_S3_SECRET_KEY: "..."
 
 # -- Additional envFrom sources, e.g. Secrets managed by External Secrets or
 # Sealed Secrets.
@@ -775,6 +778,8 @@ networkPolicy:
   # -- Allow all egress. A mail server needs to reach arbitrary hosts on port
   # 25, DNS, ACME and its data stores. Set to false to restrict egress to DNS,
   # SMTP (25/465/587), HTTPS (443), the PostgreSQL/MySQL port and `extraEgress`.
+  # In a cluster, add the in-memory store and coordinator (Redis, NATS, Kafka,
+  # Keep) and any non-443 S3 endpoint to `extraEgress`.
   allowAllEgress: true
   # -- Additional egress rules (e.g. database, S3, Redis).
   extraEgress: []

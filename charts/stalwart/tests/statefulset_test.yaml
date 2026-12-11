@@ -1,0 +1,139 @@
+suite: statefulset
+# configmap.yaml and secret.yaml are loaded for the checksum annotations.
+templates:
+  - templates/statefulset.yaml
+  - templates/configmap.yaml
+  - templates/secret.yaml
+release:
+  name: mail
+  namespace: stalwart
+capabilities:
+  majorVersion: "1"
+  minorVersion: "31"
+tests:
+  - it: is HA-ready with the defaults
+    template: templates/statefulset.yaml
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: spec.podManagementPolicy
+          value: Parallel
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.minReadySeconds
+          value: 10
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
+          value: 10
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STALWART_HOSTNAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+
+  - it: keeps RocksDB on a PVC and has no zone spread for one node
+    template: templates/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].metadata.name
+          value: data
+      - notExists:
+          path: spec.template.spec.topologySpreadConstraints
+
+  - it: skips the preStop sleep before Kubernetes 1.30
+    template: templates/statefulset.yaml
+    capabilities:
+      majorVersion: "1"
+      minorVersion: "29"
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+
+  - it: runs a stateless cluster on PostgreSQL
+    template: templates/statefulset.yaml
+    set:
+      replicaCount: 3
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      dataStore.postgresql.existingSecret: pg-app
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+      - notExists:
+          path: spec.volumeClaimTemplates
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            emptyDir: {}
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].topologyKey
+          value: topology.kubernetes.io/zone
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-database
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STALWART_DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: pg-app
+                key: password
+
+  - it: leaves replicas to the HPA when autoscaling
+    template: templates/statefulset.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      autoscaling.enabled: true
+    asserts:
+      - notExists:
+          path: spec.replicas
+
+  - it: uses hard anti-affinity when asked
+    template: templates/statefulset.yaml
+    set:
+      podAntiAffinityPreset: hard
+    asserts:
+      - exists:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+
+  - it: pins the image by digest
+    template: templates/statefulset.yaml
+    set:
+      image.digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: docker.io/stalwartlabs/stalwart@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  - it: switches to recovery mode
+    template: templates/statefulset.yaml
+    set:
+      recoveryMode.enabled: true
+      recoveryMode.port: 9090
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: http
+            containerPort: 9090
+            protocol: TCP
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STALWART_RECOVERY_MODE
+            value: "1"

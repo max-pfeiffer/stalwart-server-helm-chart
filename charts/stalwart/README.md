@@ -22,11 +22,34 @@ security, secrets). Everything else is set up in Stalwart after the first start.
 
 ## Installing
 
+The chart is published as an OCI artifact on GitHub Container Registry and
+signed with [cosign](https://docs.sigstore.dev/) (keyless, from the release
+workflow). The commands in this README use these two variables:
+
 ```bash
-helm install stalwart ./charts/stalwart \
+CHART=oci://ghcr.io/max-pfeiffer/charts/stalwart
+VERSION=0.1.0  # x-release-please-version
+
+helm install stalwart "$CHART" --version "$VERSION" \
   --namespace mail --create-namespace \
   --set stalwart.publicUrl=https://mail.example.org
 ```
+
+Pin `--version`: without it, every `helm upgrade` pulls the newest chart.
+Releases and their changes are listed in [CHANGELOG.md](CHANGELOG.md) and on
+the [GitHub releases page](https://github.com/max-pfeiffer/stalwart-server-helm-chart/releases).
+
+Verify the signature before installing (optional):
+
+```bash
+cosign verify "ghcr.io/max-pfeiffer/charts/stalwart:$VERSION" \
+  --certificate-identity https://github.com/max-pfeiffer/stalwart-server-helm-chart/.github/workflows/release.yaml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Argo CD and Flux can use the same OCI reference
+(`ghcr.io/max-pfeiffer/charts`, chart `stalwart`). For Argo CD, read the
+[GitOps](#gitops-argo-cd-helm-template) section first.
 
 Then follow the printed notes:
 
@@ -43,7 +66,7 @@ Then follow the printed notes:
    administrator.
 4. Turn off the recovery admin, which has full access while it is set:
    ```bash
-   helm upgrade stalwart ./charts/stalwart -n mail --reuse-values \
+   helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
      --set recoveryAdmin.enabled=false
    ```
 
@@ -58,7 +81,7 @@ Then follow the printed notes:
 | Service account | API token not mounted | Stalwart never talks to the Kubernetes API. |
 | Service links | `enableServiceLinks: false` | Otherwise Kubernetes injects variables such as `STALWART_PORT`, which collide with Stalwart's `STALWART_*` variables. |
 | Public Service | `LoadBalancer`, `externalTrafficPolicy: Local` | Mail runs over L4 TCP, and keeping the client IP is essential for SPF, DNSBL, rate limiting and auto-ban. |
-| Admin/HTTP | separate internal `ClusterIP` Service on 8080 | The plain-HTTP listener (WebUI, probes, metrics, Ingress backend) is never on the public load balancer. |
+| Admin/HTTP | separate internal `ClusterIP` Service on 8080 | The plain-HTTP listener (probes, metrics, Ingress backend, `port-forward` admin access) is never on the public load balancer. Note that Stalwart's own `https` port (443) *is* public by default and serves the WebUI too; see [Securing the admin interface](#securing-the-admin-interface). |
 | Probes | startup (up to 5 min), liveness `/healthz/live`, readiness `/healthz/ready` on 8080 | Startup probe protects RocksDB recovery after an unclean shutdown. |
 | Secrets | random 32-char recovery admin password, kept across upgrades; `existingSecret` supported | No default passwords. |
 | Rollouts | checksum annotations on config and Secret | Config changes restart pods. |
@@ -207,13 +230,18 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
 - **DNS resolver.** Spam filtering makes many DNS queries. Consider a dedicated
   caching resolver (`dnsConfig`), since public resolvers are often blocked by
   DNSBLs.
-- **Recovery admin.** Disable it once a permanent administrator exists.
+- **Recovery admin.** It bypasses two-factor authentication. Disable it once
+  a permanent administrator and an API key for the config Job exist; see
+  [Securing the admin interface](#securing-the-admin-interface).
 - **Monitoring.** Enable Prometheus metrics in Stalwart, then set
   `metrics.serviceMonitor.enabled=true`.
 - **NetworkPolicy.** `networkPolicy.enabled=true` restricts 8080 to the release
   itself and the peers in `networkPolicy.httpFrom` (ingress controller,
   Prometheus). Egress is open by default, because a mail server must reach
-  arbitrary hosts on port 25.
+  arbitrary hosts on port 25. With `allowAllEgress: false`, only DNS, SMTP,
+  443 and the database port are allowed; a cluster also needs its in-memory
+  store and coordinator (e.g. Redis 6379, NATS 4222, Kafka 9092) in
+  `networkPolicy.extraEgress`, or the nodes can't coordinate.
 
 ## Gateway API
 
@@ -520,9 +548,9 @@ work, defined as `ClusterRole` objects: `access` (IMAP/JMAP/HTTP and push),
 spam training). Install **one release per group** against the same database:
 
 ```bash
-helm install mail-access     ./charts/stalwart -f common.yaml -f access.yaml      # stalwart.role=access
-helm install mail-transfer   ./charts/stalwart -f common.yaml -f transfer.yaml    # stalwart.role=transfer
-helm install mail-background ./charts/stalwart -f common.yaml -f background.yaml  # stalwart.role=background, service.enabled=false
+helm install mail-access     "$CHART" --version "$VERSION" -f common.yaml -f access.yaml      # stalwart.role=access
+helm install mail-transfer   "$CHART" --version "$VERSION" -f common.yaml -f transfer.yaml    # stalwart.role=transfer
+helm install mail-background "$CHART" --version "$VERSION" -f common.yaml -f background.yaml  # stalwart.role=background, service.enabled=false
 ```
 
 Rules:
@@ -584,16 +612,70 @@ variable through one of these:
   Secrets, SOPS). Recommended.
 - `extraSecretEnv`, which the chart renders into its own Secret.
 
+`extraEnv` and `extraSecretEnv` must not redefine variables the chart manages
+(`STALWART_DB_PASSWORD`, `STALWART_RECOVERY_ADMIN`, `STALWART_ROLE`, ...);
+rendering fails if they do. A database password set only through
+`extraSecretEnv` would not even be used: the DataStore references
+`STALWART_DB_PASSWORD` only when `password` or `existingSecret` is set.
+
 The recovery admin can also come from an existing Secret
 (`recoveryAdmin.existingSecret`), holding `username:password` under
 `recoveryAdmin.existingSecretKey`.
+
+### GitOps (Argo CD, `helm template`)
+
+The generated recovery admin password is kept across upgrades by reading the
+existing Secret with `lookup`. Argo CD renders charts with `helm template`,
+where `lookup` returns nothing, so every sync would generate a new password
+and restart the pods. With Argo CD (or any other `helm template` pipeline),
+always provide the credential yourself:
+
+```yaml
+recoveryAdmin:
+  existingSecret: stalwart-recovery-admin   # key STALWART_RECOVERY_ADMIN = "admin:<password>"
+configPlan:
+  auth:
+    existingSecret: stalwart-cli            # key STALWART_TOKEN = API key
+```
+
+Flux's helm-controller installs with the Helm SDK against the cluster, so
+`lookup` works there.
+
+## Securing the admin interface
+
+Stalwart serves the WebUI and the management API on **every** HTTP listener,
+including its own `https` listener on 443, which the default `LoadBalancer`
+Service exposes to the internet. The chart can't separate the two, so:
+
+1. **Disable the recovery admin** after the first setup. It has full access
+   and bypasses two-factor authentication. Before that, create a permanent
+   administrator with 2FA, and an API key for the config Job:
+
+   ```bash
+   kubectl -n mail create secret generic stalwart-cli --from-literal=STALWART_TOKEN=<api-key>
+   helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
+     --set recoveryAdmin.enabled=false --set configPlan.auth.existingSecret=stalwart-cli
+   ```
+
+2. **Decide who needs 443.** Webmail/JMAP clients, CalDAV/CardDAV and
+   autodiscover need HTTPS from the internet; the admin pages usually don't.
+   Options, from most to least restrictive:
+   - `ports.https.enabled=false`, and serve HTTPS through an Ingress or
+     HTTPRoute instead (`ingress.*` / `gatewayApi.httpRoute`), where your
+     controller can restrict paths and source IPs.
+   - Keep 443 and restrict it with `service.loadBalancerSourceRanges` (only if
+     no public clients need it).
+   - Keep 443 public and rely on strong credentials and 2FA for every
+     administrator.
+
+The install notes warn while the recovery admin is enabled and 443 is public.
 
 ## Recovery mode
 
 If a bad configuration stops Stalwart from starting, run:
 
 ```bash
-helm upgrade stalwart ./charts/stalwart -n mail --reuse-values \
+helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
   --set recoveryMode.enabled=true --set recoveryAdmin.enabled=true
 ```
 
@@ -664,5 +746,14 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 
 ```bash
 helm lint charts/stalwart --strict
+helm unittest --strict charts/stalwart   # template unit tests (helm-unittest plugin)
 helm test stalwart -n mail   # checks /healthz/ready through the HTTP Service
 ```
+
+The unit tests in `tests/` cover every validation guard, the rendered feature
+plan, the Gateway API resources, the HA defaults of the StatefulSet, Secret
+reuse on upgrade (`lookup`) and the security warnings in the install notes.
+Install the plugin with
+`helm plugin install https://github.com/helm-unittest/helm-unittest.git`
+(add `--verify=false` on Helm 4). CI runs them on every push, then installs
+the chart with every file in `ci/` on a kind cluster.

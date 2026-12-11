@@ -1,0 +1,156 @@
+# config.json (the DataStore) and the matching Secret mounts.
+suite: data store
+templates:
+  - templates/configmap.yaml
+  - templates/statefulset.yaml
+  - templates/secret.yaml
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: uses RocksDB on the data volume by default
+    template: templates/configmap.yaml
+    asserts:
+      - equal:
+          path: data["config.json"]
+          value: |
+            {
+              "@type": "RocksDb",
+              "path": "/var/lib/stalwart"
+            }
+
+  - it: reads the PostgreSQL password from an environment variable, never from config.json
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      dataStore.postgresql.password: s3cret
+      dataStore.postgresql.poolMaxConnections: 20
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"@type": "PostgreSql"'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"authSecret": \{\s+"@type": "EnvironmentVariable",\s+"variableName": "STALWART_DB_PASSWORD"'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"poolMaxConnections": 20'
+      - notMatchRegex:
+          path: data["config.json"]
+          pattern: s3cret
+
+  - it: omits authSecret without a password (e.g. certificate auth)
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+    asserts:
+      - notMatchRegex:
+          path: data["config.json"]
+          pattern: authSecret
+
+  - it: renders PostgreSQL mTLS with mounted certificate files
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      dataStore.postgresql.tls.enabled: true
+      dataStore.postgresql.tls.caSecret.name: pg-ca
+      dataStore.postgresql.tls.clientCertSecret.name: pg-client
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"useTls": true'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"filePath": "/etc/stalwart-db-tls/ca/ca.crt"'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"filePath": "/etc/stalwart-db-tls/client/tls.key"'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"verifyHostname": true'
+
+  - it: mounts the database TLS Secrets read-only
+    template: templates/statefulset.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      dataStore.postgresql.tls.enabled: true
+      dataStore.postgresql.tls.caSecret.name: pg-ca
+      dataStore.postgresql.tls.clientCertSecret.name: pg-client
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: db-tls-ca
+            mountPath: /etc/stalwart-db-tls/ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: db-tls-client
+            secret:
+              secretName: pg-client
+              defaultMode: 0440
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
+
+  - it: supports verify-ca (no hostname check) for PostgreSQL
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      dataStore.postgresql.tls.enabled: true
+      dataStore.postgresql.tls.verifyHostname: false
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"verifyHostname": false'
+
+  - it: renders MySQL with TLS and no PostgreSQL-only fields
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: mysql
+      dataStore.mysql.host: db.example
+      dataStore.mysql.existingSecret: mysql-app
+      dataStore.mysql.tls.enabled: true
+      dataStore.mysql.tls.caSecret.name: mysql-ca
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"@type": "MySql"'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"port": 3306'
+      - notMatchRegex:
+          path: data["config.json"]
+          pattern: verifyHostname
+
+  - it: merges extraConfig into the DataStore
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db.example
+      dataStore.postgresql.extraConfig:
+        connectTimeout: 5000
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"connectTimeout": 5000'
+
+  - it: passes a custom DataStore through unchanged
+    template: templates/configmap.yaml
+    set:
+      dataStore.type: custom
+      dataStore.custom:
+        "@type": FoundationDb
+        clusterFile: /etc/foundationdb/fdb.cluster
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"@type": "FoundationDb"'

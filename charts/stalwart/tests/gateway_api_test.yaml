@@ -1,0 +1,106 @@
+suite: gateway api
+templates:
+  - templates/gateway.yaml
+  - templates/httproute.yaml
+  - templates/tcproute.yaml
+  - templates/tlsroute.yaml
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: attaches routes to an existing Gateway with one sectionName per port
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: shared, namespace: gw}]
+      gatewayApi.listenerNames: {smtp: mx}
+    asserts:
+      - template: templates/tcproute.yaml
+        hasDocuments:
+          count: 5   # smtp, submissions, imaps, pop3s, sieve (default ports)
+      - template: templates/tcproute.yaml
+        documentIndex: 0
+        equal:
+          path: spec
+          value:
+            parentRefs:
+              - name: shared
+                namespace: gw
+                sectionName: mx
+            rules:
+              - backendRefs:
+                  - name: mail-stalwart
+                    port: 25
+      - template: templates/httproute.yaml
+        equal:
+          path: spec.parentRefs
+          value:
+            - name: shared
+              namespace: gw
+      - template: templates/httproute.yaml
+        equal:
+          path: spec.rules[0].backendRefs[0]
+          value:
+            name: mail-stalwart-http
+            port: 8080
+
+  - it: uses the newest TCPRoute version the cluster serves
+    capabilities:
+      apiVersions:
+        - gateway.networking.k8s.io/v1/TCPRoute
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: shared}]
+    asserts:
+      - template: templates/tcproute.yaml
+        isAPIVersion:
+          of: gateway.networking.k8s.io/v1
+
+  - it: falls back to v1alpha2
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: shared}]
+    asserts:
+      - template: templates/tcproute.yaml
+        isAPIVersion:
+          of: gateway.networking.k8s.io/v1alpha2
+
+  - it: creates a Gateway with a listener per routed port
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.gateway.create: true
+      gatewayApi.gateway.gatewayClassName: eg
+      gatewayApi.gateway.web.certificateRefs: [{name: mail-tls}]
+      gatewayApi.tcpRoute.ports: [smtp]
+      gatewayApi.tlsRoute.enabled: true
+      gatewayApi.tlsRoute.ports: [imaps]
+      gatewayApi.tlsRoute.hostnames: [mail.example.org]
+    asserts:
+      - template: templates/gateway.yaml
+        lengthEqual:
+          path: spec.listeners
+          count: 3
+      - template: templates/gateway.yaml
+        equal:
+          path: spec.listeners[0].tls
+          value:
+            mode: Terminate
+            certificateRefs: [{name: mail-tls}]
+      - template: templates/gateway.yaml
+        equal:
+          path: spec.listeners[2].tls.mode
+          value: Passthrough
+      - template: templates/tlsroute.yaml
+        equal:
+          path: spec.parentRefs
+          value:
+            - name: mail-stalwart
+              sectionName: imaps
+      - template: templates/httproute.yaml
+        equal:
+          path: spec.parentRefs[0].sectionName
+          value: web

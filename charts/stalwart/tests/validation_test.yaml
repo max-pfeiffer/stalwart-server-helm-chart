@@ -1,0 +1,234 @@
+# Every guard in stalwart.validate must stop rendering with a clear message.
+# Plain enum checks (dataStore.type, clientIpSource) are enforced earlier by
+# values.schema.json.
+suite: validation
+templates:
+  - templates/configmap.yaml
+tests:
+  - it: renders with the defaults
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: requires the host of an external database
+    set:
+      dataStore.type: postgresql
+    asserts:
+      - failedTemplate:
+          errorPattern: "dataStore.postgresql.host is required"
+
+  - it: rejects password and existingSecret together
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      dataStore.postgresql.password: a
+      dataStore.postgresql.existingSecret: s
+    asserts:
+      - failedTemplate:
+          errorPattern: "set either password or existingSecret"
+
+  - it: refuses several replicas on a local RocksDB store
+    set:
+      replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires a shared DataStore"
+
+  - it: refuses autoscaling on a local store
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "autoscaling requires a shared DataStore"
+
+  - it: refuses autoscaling with a push shard
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      autoscaling.enabled: true
+      stalwart.pushShard: "1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "must not be used with stalwart.pushShard"
+
+  - it: refuses minReplicas above maxReplicas
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 5
+      autoscaling.maxReplicas: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: "minReplicas must not be greater"
+
+  - it: refuses a preStop sleep that eats the grace period
+    set:
+      preStopSleepSeconds: 60
+    asserts:
+      - failedTemplate:
+          errorPattern: "preStopSleepSeconds must be lower"
+
+  - it: refuses a local store without persistence
+    set:
+      persistence.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "would lose all mail"
+
+  - it: refuses per-node volumes for a multi-node cluster
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      replicaCount: 2
+      persistence.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "gives every node its own volume"
+
+  - it: requires credentials for the config Job
+    set:
+      features.spamFilter: true
+      recoveryAdmin.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "the feature Job needs credentials"
+
+  - it: requires hostname and defaultDomain together
+    set:
+      features.hostname: mail.example.org
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be set together"
+
+  - it: rejects a colon in the recovery admin username
+    set:
+      recoveryAdmin.username: "a:b"
+    asserts:
+      - failedTemplate:
+          errorPattern: "must not contain ':'"
+
+  - it: rejects minAvailable and maxUnavailable together
+    set:
+      podDisruptionBudget.minAvailable: 1
+      podDisruptionBudget.maxUnavailable: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "set either minAvailable or maxUnavailable"
+
+  - it: rejects a chart-managed key in extraSecretEnv
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      extraSecretEnv:
+        STALWART_DB_PASSWORD: s3cret
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraSecretEnv.STALWART_DB_PASSWORD is managed by the chart"
+
+  - it: rejects a chart-managed variable in extraEnv
+    set:
+      extraEnv:
+        - name: STALWART_ROLE
+          value: access
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraEnv: STALWART_ROLE is managed by the chart"
+
+  - it: rejects a variable set in both extraEnv and extraSecretEnv
+    set:
+      extraEnv:
+        - name: API_KEY
+          value: a
+      extraSecretEnv:
+        API_KEY: b
+    asserts:
+      - failedTemplate:
+          errorPattern: "also set in extraSecretEnv"
+
+  - it: accepts unrelated extra variables
+    set:
+      extraEnv:
+        - name: TZ
+          value: Europe/Zurich
+      extraSecretEnv:
+        S3_SECRET: x
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: requires a Gateway for the routes
+    set:
+      gatewayApi.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "gatewayApi.httpRoute needs a Gateway"
+
+  - it: requires a GatewayClass for the chart's Gateway
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.gateway.create: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "gatewayClassName is required"
+
+  - it: requires a certificate for the web listener
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.gateway.create: true
+      gatewayApi.gateway.gatewayClassName: eg
+    asserts:
+      - failedTemplate:
+          errorPattern: "web.certificateRefs is required"
+
+  - it: rejects a mail port on the web listener's port
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.gateway.create: true
+      gatewayApi.gateway.gatewayClassName: eg
+      gatewayApi.gateway.web.certificateRefs: [{name: tls}]
+      gatewayApi.tcpRoute.ports: [https]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'mail port "https" and the web listener both use port 443'
+
+  - it: rejects a port routed as TCP and TLS
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: gw}]
+      gatewayApi.tlsRoute.enabled: true
+      gatewayApi.tlsRoute.ports: [imaps]
+      gatewayApi.tlsRoute.hostnames: [mail.example.org]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'port "imaps" is in both'
+
+  - it: rejects a STARTTLS port in a TLSRoute
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: gw}]
+      gatewayApi.tcpRoute.enabled: false
+      gatewayApi.tlsRoute.enabled: true
+      gatewayApi.tlsRoute.ports: [smtp]
+      gatewayApi.tlsRoute.hostnames: [mail.example.org]
+    asserts:
+      - failedTemplate:
+          errorPattern: '"smtp" is not an implicit-TLS port'
+
+  - it: requires hostnames for TLSRoutes
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: gw}]
+      gatewayApi.tcpRoute.enabled: false
+      gatewayApi.tlsRoute.enabled: true
+      gatewayApi.tlsRoute.ports: [imaps]
+    asserts:
+      - failedTemplate:
+          errorPattern: "tlsRoute.hostnames is required"
+
+  - it: requires the public Service for mail routes
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: [{name: gw}]
+      service.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "set service.enabled=true"

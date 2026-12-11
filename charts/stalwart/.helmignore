@@ -9,3 +9,7 @@
 *.orig
 *~
 ci/
+# helm-unittest suites (a pattern with a slash only matches at the chart root,
+# so templates/tests/ is still packaged)
+tests/*_test.yaml
+tests/__snapshot__/
