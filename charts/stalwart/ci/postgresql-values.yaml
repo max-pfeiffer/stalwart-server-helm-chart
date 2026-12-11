@@ -1,5 +1,7 @@
 # CI: external PostgreSQL DataStore (deployed by .github/ci/postgresql.yaml),
 # two nodes to exercise the multi-replica setup (node-id leases, PDB, spread).
+# Expected: one node restarts once on startup, because both create the tables
+# on the empty database at the same time (README: High availability > Caveats).
 replicaCount: 2
 service:
   type: ClusterIP

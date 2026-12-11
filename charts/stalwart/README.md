@@ -556,6 +556,21 @@ Rules:
   `kubectl delete statefulset --cascade=orphan` and a new `helm upgrade`.
 - **ACME in a cluster.** Certificates and ACME settings are stored in the
   shared data store. The Stalwart docs don't specify which node renews them.
+- **One restart on the first install.** With several replicas and an empty
+  database, all nodes start at once (`Parallel`) and each creates Stalwart's
+  tables. On PostgreSQL the losing nodes exit with:
+
+  ```
+  Startup failed: Failed to create tables: PostgreSQL error ...
+  ERROR: duplicate key value violates unique constraint "pg_type_typname_nsp_index"
+  ```
+
+  Kubernetes restarts them, they find the tables in place and start normally.
+  This is expected and harmless: it happens only on the very first start
+  against an empty database, not on restarts, upgrades or scaling, and no
+  data is affected. To avoid it, install with `replicaCount: 1` and scale up
+  once the first pod is Ready. Don't switch to `OrderedReady` for this; it
+  lets one crash-looping pod block the others.
 
 ## Secrets
 
