@@ -67,24 +67,66 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
+
       - name: Chart version matches the release
         run: |
           chart_version=$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"[:space:]]*\).*/\1/p' "$CHART_DIR/Chart.yaml")
           echo "Chart.yaml version: $chart_version, release: $VERSION"
           test "$chart_version" = "$VERSION"
+
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
-      - name: Package and push the chart
+
+      # The same checks as CI, on the exact tagged commit and with the Helm
+      # version that packages it, so a broken chart is never published even
+      # if the release PR was merged without green CI.
+      - name: Lint and unit tests
+        run: .github/scripts/chart-checks.sh "$CHART_DIR"
+
+      - name: Log in to GHCR
         run: |
           echo "$GHCR_TOKEN" \
             | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          helm package "$CHART_DIR" --destination dist
-          helm push "dist/$CHART-$VERSION.tgz" "$CHART_REPOSITORY" 2>&1 | tee push.log
-          sed -n 's/^Digest: //p' push.log > digest.txt
+
+      # OCI tags on GHCR can be overwritten. A re-run (e.g. after a failed
+      # signing step) must not push a new package over a published version:
+      # its digest could differ from the one already signed and pulled.
+      - name: Package and push the chart (unless this version exists)
+        run: |
+          ref="$CHART_REPOSITORY/$CHART"
+          mkdir -p existing # helm pull fails if the destination is missing
+          if helm pull "$ref" --version "$VERSION" --destination existing > pull.log 2>&1; then
+            echo "::notice::$CHART $VERSION is already published; not pushing it again"
+            sed -n 's/^Digest: //p' pull.log > digest.txt
+          else
+            echo "$CHART $VERSION is not published yet:"
+            cat pull.log
+            helm package "$CHART_DIR" --destination dist
+            helm push "dist/$CHART-$VERSION.tgz" "$CHART_REPOSITORY" 2>&1 | tee push.log
+            sed -n 's/^Digest: //p' push.log > digest.txt
+          fi
           test -s digest.txt
+          echo "digest: $(cat digest.txt)"
+
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
       - name: Sign the chart (keyless)
         run: |
           echo "$GHCR_TOKEN" | cosign login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           cosign sign --yes "${CHART_REPOSITORY#oci://}/$CHART@$(cat digest.txt)"
+
+      # Check what users get, with the commands from the README.
+      - name: Verify the published chart
+        run: |
+          ref="$CHART_REPOSITORY/$CHART"
+          mkdir -p verify
+          helm pull "$ref" --version "$VERSION" --destination verify | tee verify.log
+          test "$(sed -n 's/^Digest: //p' verify.log)" = "$(cat digest.txt)" \
+            || { echo "::error::tag $VERSION does not point to the signed digest"; exit 1; }
+          helm show chart "$ref" --version "$VERSION"
+          helm template smoke-test "$ref" --version "$VERSION" > /dev/null
+          cosign verify "${ref#oci://}:$VERSION" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "verified $ref:$VERSION@$(cat digest.txt)"

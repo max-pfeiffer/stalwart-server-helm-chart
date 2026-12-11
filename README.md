@@ -24,8 +24,11 @@ helm template test charts/stalwart -f charts/stalwart/ci/hardened-values.yaml
 ```
 
 CI ([.github/workflows/lint-test.yaml](.github/workflows/lint-test.yaml)) runs
-kubeconform, `ct lint`, and `ct install` on a kind cluster for every value file
-in `charts/stalwart/ci/`, including an install against a real PostgreSQL.
+`helm lint` and the helm-unittest suites on Helm 3 and Helm 4
+([.github/scripts/chart-checks.sh](.github/scripts/chart-checks.sh), also used
+by the release), then kubeconform, `ct lint`, and `ct install` on a kind cluster
+for every value file in `charts/stalwart/ci/`, including an install against a
+real PostgreSQL.
 
 ## Releasing
 
@@ -40,8 +43,19 @@ Releases are automated with
 2. release-please keeps a release PR open that bumps `version` in
    `Chart.yaml`, the version in the chart README and `CHANGELOG.md`. Before
    1.0, `feat` bumps the minor version and everything else the patch version.
-3. Merging the release PR tags the release, pushes the chart to
-   `oci://ghcr.io/max-pfeiffer/charts/stalwart` and signs it with cosign.
+3. Merging the release PR tags the release. The publish job then, on the
+   tagged commit:
+   - runs lint and the unit tests again with Helm 3, which packages the chart;
+   - pushes it to `oci://ghcr.io/max-pfeiffer/charts/stalwart`, unless that
+     version already exists (a re-run never overwrites a published version);
+   - signs it with cosign (keyless);
+   - pulls it back and checks the digest, `helm template` and the documented
+     `cosign verify` command.
+
+CI runs lint and the unit tests on Helm 3 (bundled with Argo CD and Flux) and
+Helm 4, and the install tests on a kind cluster. Require these checks for
+`main` in the repository ruleset, so a release PR can't be merged red:
+`Helm v3.22.2`, `Helm v4.3.2`, `lint-test` and `Conventional PR title`.
 
 `appVersion` (the Stalwart version) is not touched by release-please; update it
 together with the image tag in a `feat:` or `fix:` PR.

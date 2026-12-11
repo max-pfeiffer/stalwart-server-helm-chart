@@ -11,7 +11,32 @@ permissions:
 # Actions are pinned to commit SHAs (tag in the comment), so a moved or
 # compromised tag can't change what runs. Update them together.
 
+env:
+  # Helm for chart-testing and the kind installs. The `helm` job's matrix also
+  # covers Helm 3 (bundled with Argo CD and Flux), the version release.yaml
+  # packages with; keep both in sync with release.yaml.
+  HELM4_VERSION: v4.3.2
+
 jobs:
+  # Lint and unit tests on every Helm major version users run.
+  helm:
+    name: Helm ${{ matrix.helm }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Helm 3 (Argo CD, Flux, release packaging) and Helm 4 (current CLI)
+        helm: [v3.22.2, v4.3.2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ matrix.helm }}
+
+      - name: Lint and unit tests
+        run: .github/scripts/chart-checks.sh charts/stalwart
+
   lint-test:
     runs-on: ubuntu-latest
     steps:
@@ -20,6 +45,8 @@ jobs:
           fetch-depth: 0
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM4_VERSION }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -42,16 +69,6 @@ jobs:
 
       - name: Lint
         run: ct lint --config ct.yaml --all
-
-      # Template logic: guards, feature plan, Gateway API, HA settings
-      # (charts/stalwart/tests). Helm 4 verifies plugins by default, and the
-      # helm-unittest source is a git repository, which can't be verified.
-      - name: Unit tests
-        run: |
-          verify=""
-          if helm plugin install --help | grep -q -- "--verify"; then verify="--verify=false"; fi
-          helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.3.0 $verify
-          helm unittest --strict charts/stalwart
 
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
 
@@ -92,15 +109,3 @@ jobs:
             echo "::endgroup::"
           done < restarted.tsv
 
-  pr-title:
-    # Squash merges use the PR title as the commit message, and release-please
-    # derives the next chart version and the CHANGELOG from it.
-    name: Conventional PR title
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
