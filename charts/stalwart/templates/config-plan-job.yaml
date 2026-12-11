@@ -2,11 +2,12 @@
 {{- $cp := .Values.configPlan }}
 {{- $url := printf "http://%s:%d" (include "stalwart.httpServiceName" .) (int .Values.httpService.port) }}
 {{- $apply := concat $cp.command (list "apply" "--file" "/plan/plan.ndjson") $cp.extraArgs }}
-{{- $reload := concat $cp.command (list "create" "Action/ReloadSettings") }}
+{{- /* create needs an input source even for field-less objects */}}
+{{- $reload := concat $cp.command (list "create" "Action/ReloadSettings" "--json" "{}") }}
 # Applies the feature plan with stalwart-cli after every install/upgrade:
 #   1. wait until Stalwart reports ready
 #   2. stalwart-cli apply --file plan.ndjson
-#   3. stalwart-cli create Action/ReloadSettings (optional)
+#   3. stalwart-cli create Action/ReloadSettings --json {} (optional)
 apiVersion: batch/v1
 kind: Job
 metadata:

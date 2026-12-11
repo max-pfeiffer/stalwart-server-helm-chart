@@ -118,7 +118,7 @@ The chart renders the `features` values into such a plan. A
 
 1. It waits until `/healthz/ready` succeeds.
 2. It runs `stalwart-cli apply --file plan.ndjson` (image `stalwartlabs/cli`).
-3. It runs `stalwart-cli create Action/ReloadSettings`, so no restart is needed.
+3. It runs `stalwart-cli create Action/ReloadSettings --json {}`, so no restart is needed.
 
 ```yaml
 features:
