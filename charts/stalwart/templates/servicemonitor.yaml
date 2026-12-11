@@ -31,6 +31,21 @@ spec:
         password:
           name: {{ .basicAuth.secretName }}
           key: {{ .basicAuth.passwordKey }}
+      {{- else if include "stalwart.metricsAuthEnabled" $ }}
+      # Credentials of features.prometheusMetrics.
+      {{- $pm := $.Values.features.prometheusMetrics }}
+      basicAuth:
+        username:
+          name: {{ include "stalwart.fullname" $ }}
+          key: METRICS_USERNAME
+        password:
+          {{- if $pm.existingSecret }}
+          name: {{ $pm.existingSecret }}
+          key: {{ $pm.existingSecretPasswordKey }}
+          {{- else }}
+          name: {{ include "stalwart.fullname" $ }}
+          key: STALWART_METRICS_PASSWORD
+          {{- end }}
       {{- end }}
       {{- with .metricRelabelings }}
       metricRelabelings:

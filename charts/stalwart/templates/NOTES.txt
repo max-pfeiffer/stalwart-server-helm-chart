@@ -31,6 +31,17 @@ accepted or delivered. Set recoveryMode.enabled=false when you are done.
 3. Configure the server in the WebUI: hostname, domains, DKIM, TLS (ACME), and
    Settings > Network > General > proxy trusted networks if a load balancer
    sends the PROXY protocol.
+{{- if include "stalwart.configJobEnabled" . }}
+
+   Feature settings from `features`/`configPlan` are applied by the Job
+   "{{ include "stalwart.fullname" . | trunc 50 | trimSuffix "-" }}-apply-config" after every install/upgrade.
+   Plan:   kubectl -n {{ .Release.Namespace }} get secret {{ include "stalwart.fullname" . }}-config-plan -o jsonpath='{.data.plan\.ndjson}' | base64 -d
+   Logs:   kubectl -n {{ .Release.Namespace }} logs job/{{ include "stalwart.fullname" . | trunc 50 | trimSuffix "-" }}-apply-config --all-containers
+{{- if and (not .Values.configPlan.auth.existingSecret) .Values.recoveryAdmin.enabled }}
+   The Job signs in as the recovery admin. Before disabling recoveryAdmin, create an
+   API key and set configPlan.auth.existingSecret (STALWART_TOKEN).
+{{- end }}
+{{- end }}
 {{- if eq .Values.service.type "LoadBalancer" }}
 
 4. Public mail endpoint (it can take a few minutes for the IP to appear):

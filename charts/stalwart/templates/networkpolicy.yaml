@@ -41,6 +41,10 @@ spec:
             matchLabels:
               app.kubernetes.io/instance: {{ .Release.Name }}
               app.kubernetes.io/component: test
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: config-plan
         {{- with .Values.networkPolicy.httpFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

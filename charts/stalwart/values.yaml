@@ -200,11 +200,125 @@ extraEnvFrom: []
 #  - secretRef:
 #      name: stalwart-db-credentials
 
+# Feature toggles. Stalwart keeps its settings in the DataStore, not in files
+# or environment variables. The chart renders the toggles below into a
+# declarative plan and applies it with `stalwart-cli apply` in a
+# post-install/post-upgrade Job (see `configPlan`).
+#
+# Every toggle is "unmanaged" by default (null / empty): the chart leaves that
+# setting alone, so changes made in the WebUI are kept. Set a value to make the
+# chart enforce it on every install and upgrade.
+features:
+  # -- Spam filter (SpamSettings.enable). true | false | null (unmanaged).
+  spamFilter: null
+  # -- Exchange protocols: ActiveSync, EWS and Exchange Autodiscover
+  # (Exchange.enable). true | false | null.
+  exchange: null
+  # -- Send the HSTS header on HTTPS responses (Http.enableHsts). true | false | null.
+  hsts: null
+  # -- Allow IMAP LOGIN/PLAIN authentication over unencrypted connections
+  # (Imap.allowPlainTextAuth). true | false | null.
+  imapPlainTextAuth: null
+
+  # Prometheus metrics endpoint (/metrics/prometheus, Metrics.prometheus).
+  prometheusMetrics:
+    # -- true | false | null (unmanaged).
+    enabled: null
+    # -- Basic auth username. Leave empty to serve metrics without auth
+    # (restrict access with networkPolicy.httpFrom instead).
+    username: metrics
+    # -- Basic auth password (stored in the chart Secret). Empty and no
+    # existingSecret: no authentication.
+    password: ""
+    # -- Existing Secret holding the password.
+    existingSecret: ""
+    # -- Key in `existingSecret`.
+    existingSecretPasswordKey: password
+
+  http:
+    # -- Where the client IP is taken from (Http.clientIpSource): `peer`,
+    # `xForwardedFor` or `forwarded`. Use `xForwardedFor` behind an Ingress.
+    # Empty: unmanaged.
+    clientIpSource: ""
+    # -- Number of trusted proxy hops for X-Forwarded-For/Forwarded
+    # (Http.forwardedHops). Empty: unmanaged.
+    forwardedHops: ""
+
+  # -- Networks allowed to send the PROXY protocol header
+  # (SystemSettings.proxyTrustedNetworks), e.g. your load balancer subnet.
+  # Empty: unmanaged.
+  proxyTrustedNetworks: []
+
+  # -- Manage the protocol listeners (NetworkListener objects) from
+  # `ports.*.enabled`. Enabled ports get a listener, and every other listener
+  # is deleted (the internal `http` listener on 8080 is always kept). With
+  # false, the chart only changes which ports the Service exposes, and
+  # Stalwart keeps its own listeners (defaults: 25, 465, 993, 995, 4190, 443,
+  # 8080).
+  manageListeners: false
+
+# Runs `stalwart-cli apply` with the plan rendered from `features` (plus
+# `extraOperations`) after every install and upgrade. The Job runs only if the
+# plan is not empty.
+configPlan:
+  # -- Enable the config Job.
+  enabled: true
+  # -- Additional raw plan operations, one object per NDJSON line. See
+  # https://stalw.art/docs/management/cli/plan-format/
+  extraOperations: []
+  #  - "@type": update
+  #    object: SenderAuth
+  #    value:
+  #      dmarcVerify: {else: relaxed}
+  #  - "@type": upsert
+  #    object: Domain
+  #    matchOn: [name]
+  #    value:
+  #      dom-a:
+  #        name: example.org
+  # -- Run `Action/ReloadSettings` after applying, so changes take effect
+  # without a restart.
+  reloadSettings: true
+  # -- Extra arguments for `stalwart-cli apply` (e.g. `--continue-on-error`).
+  extraArgs: []
+  auth:
+    # -- Secret with CLI credentials, loaded with envFrom: either
+    # `STALWART_TOKEN` (API key, recommended) or `STALWART_USER` +
+    # `STALWART_PASSWORD`. If empty, the chart-managed recovery admin is used,
+    # which requires `recoveryAdmin.enabled=true` without `existingSecret`.
+    existingSecret: ""
+  image:
+    # -- stalwart-cli image.
+    repository: docker.io/stalwartlabs/cli
+    # -- Image tag.
+    tag: "2.0.1"
+    # -- Pull policy.
+    pullPolicy: IfNotPresent
+  # -- Command that runs the CLI in the image.
+  command:
+    - stalwart-cli
+  # -- UID of the CLI image's non-root user.
+  runAsUser: 65532
+  # -- Give up after this many seconds (includes waiting for Stalwart).
+  activeDeadlineSeconds: 900
+  # -- Retries.
+  backoffLimit: 3
+  # -- Keep failed Jobs this long for debugging.
+  ttlSecondsAfterFinished: 86400
+  # -- Resources for the Job containers.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
 # Network ports. `containerPort` is what Stalwart binds inside the pod; it must
 # match a NetworkListener in the Stalwart configuration. Stalwart creates these
 # listeners by default: smtp 25, submissions 465, imaps 993, pop3s 995,
 # sieve 4190, https 443 and http 8080. submission 587, imap 143 and pop3 110
-# have no default listener; add a NetworkListener before enabling them.
+# have no default listener: set `features.manageListeners=true` so the chart
+# creates them, or add them in the WebUI.
 ports:
   smtp:
     enabled: true
@@ -476,8 +590,9 @@ networkPolicy:
 
 metrics:
   serviceMonitor:
-    # -- Create a Prometheus Operator ServiceMonitor. Enable the Prometheus
-    # metrics endpoint in Stalwart first (Settings > Telemetry > Metrics).
+    # -- Create a Prometheus Operator ServiceMonitor. Enable the endpoint with
+    # `features.prometheusMetrics.enabled=true` (or in the WebUI). With the
+    # chart-managed metrics password, basic auth is wired up automatically.
     enabled: false
     # -- Metrics path.
     path: /metrics/prometheus

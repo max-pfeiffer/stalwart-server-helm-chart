@@ -1,0 +1,35 @@
+# CI: feature toggles applied by the stalwart-cli config Job against a live
+# server (RocksDB).
+service:
+  type: ClusterIP
+persistence:
+  size: 1Gi
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
+ports:
+  submission:
+    enabled: true
+    containerPort: 587
+    servicePort: 587
+  pop3s:
+    enabled: false
+    containerPort: 995
+    servicePort: 995
+features:
+  spamFilter: true
+  exchange: false
+  hsts: true
+  imapPlainTextAuth: false
+  prometheusMetrics:
+    enabled: true
+    password: ci-metrics-password
+  http:
+    clientIpSource: xForwardedFor
+    forwardedHops: 1
+  proxyTrustedNetworks:
+    - 10.0.0.0/8
+  manageListeners: true

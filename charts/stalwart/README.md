@@ -81,11 +81,101 @@ Then follow the printed notes:
 | https | 443 | yes (implicit TLS) | yes |
 | http | 8080 | yes (plain) | internal Service only |
 
-To serve 587/143/110, first add a NetworkListener in Stalwart
-(Settings > Network > Listeners), then set `ports.<name>.enabled=true`.
+To serve 587/143/110, set `ports.<name>.enabled=true` and
+`features.manageListeners=true` so the chart creates the listener (see
+[Features](#enabling-and-disabling-features)), or add the NetworkListener in
+the WebUI (Settings > Network > Listeners).
 
 > Keep the default `http` listener on 8080. The probes, Ingress backend and
 > metrics depend on it.
+
+## Enabling and disabling features
+
+### How Stalwart handles features
+
+Stalwart v1 has no feature flags in files or environment variables. Every
+setting is an object in the DataStore, changed through the management API:
+
+| Feature | Stalwart object / field | Values |
+|---------|-------------------------|--------|
+| Protocols (SMTP, IMAP, POP3, ManageSieve, HTTP) | one `NetworkListener` per port | exists = enabled, deleted = disabled |
+| Spam filter | `SpamSettings.enable` | boolean |
+| Exchange (ActiveSync, EWS, Autodiscover) | `Exchange.enable` | boolean (default off) |
+| Prometheus metrics | `Metrics.prometheus` | `{"@type":"Enabled", ...}` / `{"@type":"Disabled"}` |
+| HSTS, client IP source | `Http.enableHsts`, `Http.clientIpSource`, `Http.forwardedHops` | |
+| IMAP plaintext auth | `Imap.allowPlainTextAuth` | boolean |
+| PROXY protocol | `SystemSettings.proxyTrustedNetworks` | set of CIDRs |
+| SPF/DKIM/DMARC/ARC checks | `SenderAuth.*Verify` | expressions: `strict` / `relaxed` / `disable` |
+| Logging/tracing | `Tracer` objects | `enable` boolean per tracer |
+
+The supported way to manage these declaratively is `stalwart-cli apply` with
+an NDJSON plan, followed by `Action/ReloadSettings`.
+
+### How the chart does it
+
+The chart renders the `features` values into such a plan. A
+`post-install,post-upgrade` hook Job applies it:
+
+1. It waits until `/healthz/ready` succeeds.
+2. It runs `stalwart-cli apply --file plan.ndjson` (image `stalwartlabs/cli`).
+3. It runs `stalwart-cli create Action/ReloadSettings`, so no restart is needed.
+
+```yaml
+features:
+  spamFilter: true
+  exchange: false               # ActiveSync / EWS / Autodiscover off
+  hsts: true
+  imapPlainTextAuth: false
+  prometheusMetrics:
+    enabled: true
+    existingSecret: stalwart-metrics   # basic-auth password; ServiceMonitor is wired up
+  http:
+    clientIpSource: xForwardedFor      # behind an Ingress
+  proxyTrustedNetworks: [10.0.0.0/16]  # LB that sends the PROXY protocol
+  manageListeners: true                # protocols follow ports.*.enabled
+ports:
+  submission: {enabled: true, containerPort: 587, servicePort: 587}   # enable 587
+  pop3s:      {enabled: false, containerPort: 995, servicePort: 995}  # disable POP3
+```
+
+How the values behave:
+
+- **Unmanaged by default.** Every toggle defaults to `null`/empty, which means
+  the chart leaves that setting alone and changes made in the WebUI are kept.
+  Once you set a value, it is enforced on every `helm upgrade`, and later WebUI
+  edits to that setting are overwritten.
+- **Protocols.** With `manageListeners: true`, each enabled port gets a
+  listener and every other listener is deleted (a `reconcile` operation). The
+  internal `http` listener on 8080 is always kept, because the probes, Ingress
+  and metrics depend on it. One value then controls both the Kubernetes Service
+  port and whether Stalwart listens.
+- **Everything else** (domains, DKIM, `SenderAuth`, tracers, webhooks, ...) goes
+  into `configPlan.extraOperations` as raw plan operations. Use `upsert` or
+  `update` to make them idempotent:
+  ```yaml
+  configPlan:
+    extraOperations:
+      - "@type": update
+        object: SenderAuth
+        value:
+          dmarcVerify: {else: strict}
+      - "@type": upsert
+        object: Domain
+        matchOn: [name]
+        value:
+          main: {name: example.org}
+  ```
+  The plan is stored in a Secret, so these operations may contain credentials.
+
+**Authentication.** By default the Job signs in with the chart-managed
+recovery admin. For production, create an API key in the WebUI, which needs the
+`authenticate` permission and the `sys*` permissions for the objects you
+manage. Store it as `STALWART_TOKEN` in a Secret and set
+`configPlan.auth.existingSecret`. You can then disable the recovery admin.
+
+**Failures.** A failed plan fails the `helm install`/`upgrade`. Inspect it with
+`kubectl logs job/<release>-stalwart-apply-config --all-containers`. Failed Jobs
+are kept for `configPlan.ttlSecondsAfterFinished`.
 
 ## Production checklist
 
@@ -302,6 +392,15 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `service.externalTrafficPolicy` | `Local` | Keep the client source IP |
 | `service.annotations` | `{}` | Cloud LB / PROXY protocol annotations |
 | `ingress.enabled` | `false` | Ingress for HTTP services |
+| `features.spamFilter` / `.exchange` / `.hsts` / `.imapPlainTextAuth` | `null` (unmanaged) | Feature toggles |
+| `features.prometheusMetrics.enabled` | `null` | Prometheus endpoint (+ basic auth) |
+| `features.http.clientIpSource` | `""` | `peer`, `xForwardedFor`, `forwarded` |
+| `features.proxyTrustedNetworks` | `[]` | PROXY protocol trusted CIDRs |
+| `features.manageListeners` | `false` | Create/delete listeners from `ports.*.enabled` |
+| `configPlan.extraOperations` | `[]` | Raw `stalwart-cli apply` operations |
+| `configPlan.reloadSettings` | `true` | Reload settings after applying |
+| `configPlan.auth.existingSecret` | `""` | Secret with `STALWART_TOKEN` for the Job |
+| `configPlan.image.tag` | `2.0.1` | stalwart-cli image |
 | `persistence.enabled` | `auto` | PVC for local stores only; `true`/`false` to force |
 | `persistence.size` | `20Gi` | PVC size |
 | `persistence.retentionPolicy` | `Retain`/`Retain` | PVC retention |

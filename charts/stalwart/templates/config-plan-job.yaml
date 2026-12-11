@@ -1,0 +1,113 @@
+{{- if include "stalwart.configJobEnabled" . }}
+{{- $cp := .Values.configPlan }}
+{{- $url := printf "http://%s:%d" (include "stalwart.httpServiceName" .) (int .Values.httpService.port) }}
+{{- $apply := concat $cp.command (list "apply" "--file" "/plan/plan.ndjson") $cp.extraArgs }}
+{{- $reload := concat $cp.command (list "create" "Action/ReloadSettings") }}
+# Applies the feature plan with stalwart-cli after every install/upgrade:
+#   1. wait until Stalwart reports ready
+#   2. stalwart-cli apply --file plan.ndjson
+#   3. stalwart-cli create Action/ReloadSettings (optional)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "stalwart.fullname" . | trunc 50 | trimSuffix "-" }}-apply-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: config-plan
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $cp.backoffLimit }}
+  activeDeadlineSeconds: {{ $cp.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ $cp.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      annotations:
+        checksum/plan: {{ include "stalwart.configPlan" . | trim | sha256sum }}
+      # Not the selector labels, so Services and the PDB never match it.
+      labels:
+        app.kubernetes.io/name: {{ include "stalwart.name" . }}-config
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: config-plan
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "stalwart.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $cp.runAsUser }}
+        runAsGroup: {{ $cp.runAsUser }}
+        fsGroup: {{ $cp.runAsUser }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: wait-for-stalwart
+          image: {{ .Values.dataStore.waitForDatabase.image }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              until wget -q -O /dev/null -T 5 "{{ $url }}/healthz/ready"; do
+                echo "waiting for {{ $url }}/healthz/ready ..."
+                sleep 5
+              done
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+        {{- if $cp.reloadSettings }}
+        - name: apply
+          command:
+            {{- toYaml $apply | nindent 12 }}
+          {{- include "stalwart.configJobContainerCommon" . | nindent 10 }}
+        {{- end }}
+      containers:
+        {{- if $cp.reloadSettings }}
+        - name: reload-settings
+          command:
+            {{- toYaml $reload | nindent 12 }}
+          {{- include "stalwart.configJobContainerCommon" . | nindent 10 }}
+        {{- else }}
+        - name: apply
+          command:
+            {{- toYaml $apply | nindent 12 }}
+          {{- include "stalwart.configJobContainerCommon" . | nindent 10 }}
+        {{- end }}
+      volumes:
+        - name: plan
+          secret:
+            secretName: {{ include "stalwart.fullname" . }}-config-plan
+        - name: cli-home
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

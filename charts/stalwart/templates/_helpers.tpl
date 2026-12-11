@@ -181,10 +181,127 @@ true
 {{- end }}
 
 {{/*
+Prometheus metrics: whether a password is configured, and whether the chart
+stores it.
+*/}}
+{{- define "stalwart.metricsAuthEnabled" -}}
+{{- $m := .Values.features.prometheusMetrics -}}
+{{- if and (eq (toString $m.enabled) "true") $m.username (or $m.password $m.existingSecret) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "stalwart.metricsPasswordInChartSecret" -}}
+{{- if and (include "stalwart.metricsAuthEnabled" .) .Values.features.prometheusMetrics.password (not .Values.features.prometheusMetrics.existingSecret) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+NetworkListener definitions per chart port name.
+*/}}
+{{- define "stalwart.listenerDefs" -}}
+{{- toJson (dict
+  "smtp"        (dict "protocol" "smtp"        "implicitTls" false)
+  "submissions" (dict "protocol" "smtp"        "implicitTls" true)
+  "submission"  (dict "protocol" "smtp"        "implicitTls" false)
+  "imap"        (dict "protocol" "imap"        "implicitTls" false)
+  "imaps"       (dict "protocol" "imap"        "implicitTls" true)
+  "pop3"        (dict "protocol" "pop3"        "implicitTls" false)
+  "pop3s"       (dict "protocol" "pop3"        "implicitTls" true)
+  "sieve"       (dict "protocol" "manageSieve" "implicitTls" false)
+  "https"       (dict "protocol" "http"        "implicitTls" true)
+) -}}
+{{- end }}
+
+{{/*
+Declarative plan (NDJSON) applied by the config Job. One operation per line.
+Empty when nothing is managed.
+*/}}
+{{- define "stalwart.configPlan" -}}
+{{- $f := .Values.features -}}
+{{- $ops := list -}}
+{{- /* Singleton toggles */ -}}
+{{- if kindIs "bool" $f.spamFilter -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "SpamSettings" "value" (dict "enable" $f.spamFilter)) -}}
+{{- end -}}
+{{- if kindIs "bool" $f.exchange -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "Exchange" "value" (dict "enable" $f.exchange)) -}}
+{{- end -}}
+{{- if kindIs "bool" $f.imapPlainTextAuth -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "Imap" "value" (dict "allowPlainTextAuth" $f.imapPlainTextAuth)) -}}
+{{- end -}}
+{{- $http := dict -}}
+{{- if kindIs "bool" $f.hsts -}}
+{{- $_ := set $http "enableHsts" $f.hsts -}}
+{{- end -}}
+{{- with $f.http.clientIpSource -}}
+{{- $_ := set $http "clientIpSource" . -}}
+{{- end -}}
+{{- if $f.http.forwardedHops -}}
+{{- $_ := set $http "forwardedHops" (int $f.http.forwardedHops) -}}
+{{- end -}}
+{{- if $http -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "Http" "value" $http) -}}
+{{- end -}}
+{{- /* Prometheus metrics */ -}}
+{{- $m := $f.prometheusMetrics -}}
+{{- if kindIs "bool" $m.enabled -}}
+{{- $prom := dict "@type" "Disabled" -}}
+{{- if $m.enabled -}}
+{{- $prom = dict "@type" "Enabled" -}}
+{{- if include "stalwart.metricsAuthEnabled" . -}}
+{{- $_ := set $prom "authUsername" $m.username -}}
+{{- $_ := set $prom "authSecret" (dict "@type" "EnvironmentVariable" "variableName" "STALWART_METRICS_PASSWORD") -}}
+{{- end -}}
+{{- end -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "Metrics" "value" (dict "prometheus" $prom)) -}}
+{{- end -}}
+{{- /* PROXY protocol trusted networks (a Set is encoded as {"member": true}) */ -}}
+{{- if $f.proxyTrustedNetworks -}}
+{{- $nets := dict -}}
+{{- range $f.proxyTrustedNetworks -}}
+{{- $_ := set $nets . true -}}
+{{- end -}}
+{{- $ops = append $ops (dict "@type" "update" "object" "SystemSettings" "value" (dict "proxyTrustedNetworks" $nets)) -}}
+{{- end -}}
+{{- /* Listeners: reconcile = enabled ports exist, everything else is deleted */ -}}
+{{- if $f.manageListeners -}}
+{{- $defs := include "stalwart.listenerDefs" . | fromJson -}}
+{{- $listeners := dict -}}
+{{- range $name := splitList " " (include "stalwart.publicPortNames" .) -}}
+{{- $p := index $.Values.ports $name -}}
+{{- if $p.enabled -}}
+{{- $d := index $defs $name -}}
+{{- $_ := set $listeners $name (dict "name" $name "protocol" $d.protocol "bind" (dict (printf "[::]:%d" (int $p.containerPort)) true) "useTls" true "implicitTls" $d.implicitTls) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The plain HTTP listener backs probes, metrics and the Ingress: always keep it. */ -}}
+{{- $_ := set $listeners "http" (dict "name" "http" "protocol" "http" "bind" (dict (printf "[::]:%d" (int .Values.ports.http.containerPort)) true) "useTls" false "implicitTls" false) -}}
+{{- $ops = append $ops (dict "@type" "reconcile" "object" "NetworkListener" "matchOn" (list "name") "value" $listeners) -}}
+{{- end -}}
+{{- range .Values.configPlan.extraOperations -}}
+{{- $ops = append $ops . -}}
+{{- end -}}
+{{- range $ops }}
+{{ toJson . }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Whether the config Job runs.
+*/}}
+{{- define "stalwart.configJobEnabled" -}}
+{{- if and .Values.configPlan.enabled (trim (include "stalwart.configPlan" .)) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
 Whether the chart manages a Secret.
 */}}
 {{- define "stalwart.createSecret" -}}
-{{- if or (and .Values.recoveryAdmin.enabled (not .Values.recoveryAdmin.existingSecret)) .Values.extraSecretEnv (include "stalwart.dbPasswordInChartSecret" .) -}}
+{{- if or (and .Values.recoveryAdmin.enabled (not .Values.recoveryAdmin.existingSecret)) .Values.extraSecretEnv (include "stalwart.dbPasswordInChartSecret" .) (include "stalwart.metricsAuthEnabled" .) -}}
 true
 {{- end -}}
 {{- end }}
@@ -243,10 +360,74 @@ Validate values that would otherwise produce a broken deployment.
 {{- if and (gt (int .Values.replicaCount) 1) (eq (toString .Values.persistence.enabled) "true") (not (include "stalwart.isLocalStore" .)) }}
 {{- fail "persistence.enabled=true with replicaCount>1 gives every node its own volume; a filesystem blob store would not be shared. Use an S3/database blob store and persistence.enabled=auto." }}
 {{- end }}
+{{- if and (include "stalwart.configJobEnabled" .) (not .Values.configPlan.auth.existingSecret) (or (not .Values.recoveryAdmin.enabled) .Values.recoveryAdmin.existingSecret) }}
+{{- fail "configPlan: the feature Job needs credentials. Set configPlan.auth.existingSecret (STALWART_TOKEN, or STALWART_USER and STALWART_PASSWORD), or use the chart-managed recovery admin (recoveryAdmin.enabled=true without existingSecret)." }}
+{{- end }}
+{{- with .Values.features.http.clientIpSource }}
+{{- if not (has . (list "peer" "xForwardedFor" "forwarded")) }}
+{{- fail (printf "features.http.clientIpSource must be peer, xForwardedFor or forwarded (got %q)" .) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.features.prometheusMetrics.password .Values.features.prometheusMetrics.existingSecret }}
+{{- fail "features.prometheusMetrics: set either password or existingSecret, not both" }}
+{{- end }}
 {{- if contains ":" .Values.recoveryAdmin.username }}
 {{- fail "recoveryAdmin.username must not contain ':'" }}
 {{- end }}
 {{- if and .Values.podDisruptionBudget.enabled .Values.podDisruptionBudget.minAvailable .Values.podDisruptionBudget.maxUnavailable }}
 {{- fail "podDisruptionBudget: set either minAvailable or maxUnavailable, not both" }}
 {{- end }}
+{{- end }}
+
+{{/*
+Shared container settings for the config Job (stalwart-cli).
+*/}}
+{{- define "stalwart.configJobContainerCommon" -}}
+image: {{ printf "%s:%s" .Values.configPlan.image.repository .Values.configPlan.image.tag }}
+imagePullPolicy: {{ .Values.configPlan.image.pullPolicy }}
+env:
+  - name: STALWART_URL
+    value: {{ printf "http://%s:%d" (include "stalwart.httpServiceName" .) (int .Values.httpService.port) | quote }}
+  - name: NO_COLOR
+    value: "1"
+  {{- if not .Values.configPlan.auth.existingSecret }}
+  - name: STALWART_USER
+    valueFrom:
+      secretKeyRef:
+        name: {{ include "stalwart.fullname" . }}
+        key: STALWART_USER
+  - name: STALWART_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: {{ include "stalwart.fullname" . }}
+        key: STALWART_PASSWORD
+  {{- end }}
+{{- with .Values.configPlan.auth.existingSecret }}
+envFrom:
+  - secretRef:
+      name: {{ . }}
+{{- end }}
+securityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+{{- with .Values.configPlan.resources }}
+resources:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+volumeMounts:
+  - name: plan
+    mountPath: /plan
+    readOnly: true
+  - name: cli-home
+    mountPath: /home/nonroot/.cache
+    subPath: cache
+  - name: cli-home
+    mountPath: /home/nonroot/.local/share
+    subPath: share
+  - name: tmp
+    mountPath: /tmp
 {{- end }}

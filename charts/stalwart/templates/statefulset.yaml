@@ -190,6 +190,19 @@ spec:
                   key: STALWART_DB_PASSWORD
                   {{- end }}
             {{- end }}
+            {{- if include "stalwart.metricsAuthEnabled" . }}
+            # Referenced by the Metrics object (authSecret: EnvironmentVariable).
+            - name: STALWART_METRICS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.features.prometheusMetrics.existingSecret }}
+                  name: {{ .Values.features.prometheusMetrics.existingSecret }}
+                  key: {{ .Values.features.prometheusMetrics.existingSecretPasswordKey }}
+                  {{- else }}
+                  name: {{ include "stalwart.fullname" . }}
+                  key: STALWART_METRICS_PASSWORD
+                  {{- end }}
+            {{- end }}
             {{- range $key, $_ := .Values.extraSecretEnv }}
             - name: {{ $key }}
               valueFrom:
