@@ -42,7 +42,11 @@ accepted or delivered. Set recoveryMode.enabled=false when you are done.
    API key and set configPlan.auth.existingSecret (STALWART_TOKEN).
 {{- end }}
 {{- end }}
-{{- if eq .Values.service.type "LoadBalancer" }}
+{{- if not .Values.service.enabled }}
+
+4. The public Service is disabled (service.enabled=false): this release exposes no
+   mail ports. Use this for role groups such as `background`.
+{{- else if eq .Values.service.type "LoadBalancer" }}
 
 4. Public mail endpoint (it can take a few minutes for the IP to appear):
 
@@ -71,9 +75,21 @@ DataStore: {{ .Values.dataStore.type }} at {{ $db.host }}:{{ $db.port | int }}, 
 {{- end }}
    Back up this database: it holds all mail, accounts and configuration.
 {{- end }}
-{{- if gt (int .Values.replicaCount) 1 }}
+{{- if include "stalwart.multiReplica" . }}
 
-Clustering: {{ .Values.replicaCount }} replicas share the DataStore. Configure an in-memory store
-(Redis or Stalwart Keep) and a cluster coordinator in Stalwart, and keep node clocks
-synchronised (NTP).
+High availability: {{ if .Values.autoscaling.enabled }}{{ .Values.autoscaling.minReplicas }}-{{ .Values.autoscaling.maxReplicas }} (autoscaled){{ else }}{{ .Values.replicaCount }}{{ end }} nodes share the DataStore.
+   Required in Stalwart (WebUI, or configPlan.extraOperations):
+   - an in-memory store (Redis or Stalwart Keep), configured BEFORE the coordinator
+   - a cluster coordinator (Keep, Redis, NATS or Kafka); peer-to-peer is not in the
+     official image. Without one, nodes don't share cache invalidations or settings reloads.
+   - a shared blob store (S3), or the database (default with PostgreSQL/MySQL)
+   Make sure node clocks are synchronised (NTP). Node-id leases are keyed by pod name.
+{{- if ne .Values.podAntiAffinityPreset "hard" }}
+   Consider podAntiAffinityPreset=hard, so one Kubernetes node failure can't take down
+   several Stalwart nodes.
+{{- end }}
+{{- else if not (include "stalwart.isLocalStore" .) }}
+
+High availability: a single replica is a single point of failure. With the external
+DataStore you can run replicaCount >= 2 (see the README section on high availability).
 {{- end }}

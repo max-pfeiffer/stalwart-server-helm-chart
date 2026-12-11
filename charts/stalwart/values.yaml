@@ -26,10 +26,11 @@ image:
 # -- Image pull secrets.
 imagePullSecrets: []
 
-# -- Number of Stalwart nodes. Keep at 1 unless the DataStore is shared
-# (PostgreSQL, MySQL, FoundationDB) and an in-memory store and coordinator are
-# configured in Stalwart. The chart refuses to scale a local RocksDB/SQLite
-# store beyond one replica.
+# -- Number of Stalwart nodes. High availability needs at least 2 (3 to
+# tolerate a failure during maintenance), a shared DataStore (PostgreSQL,
+# MySQL, FoundationDB), and an in-memory store and coordinator configured in
+# Stalwart (Keep or Redis). The chart refuses to scale a local RocksDB/SQLite
+# store beyond one replica. Ignored when `autoscaling.enabled`.
 replicaCount: 1
 
 # The DataStore is rendered into /etc/stalwart/config.json. It is the only
@@ -375,6 +376,9 @@ ports:
 # Public Service for the mail protocols and HTTPS. These are TCP protocols that
 # must be exposed at layer 4; an Ingress only works for HTTP.
 service:
+  # -- Create the public Service. Disable it for releases that expose no mail
+  # ports, e.g. a `background` role group in a role-split cluster.
+  enabled: true
   # -- Service type. LoadBalancer is the usual choice for a public mail server.
   type: LoadBalancer
   # -- Service annotations, e.g. cloud LB settings or PROXY protocol.
@@ -526,12 +530,27 @@ readinessProbe:
 # -- Time for in-flight SMTP/IMAP sessions to finish on shutdown.
 terminationGracePeriodSeconds: 60
 
-# -- StatefulSet update strategy.
+# -- StatefulSet update strategy. Rolling updates replace one pod at a time
+# (highest ordinal first) and wait for it to be Ready (+ minReadySeconds).
 updateStrategy:
   type: RollingUpdate
 
-# -- StatefulSet pod management policy.
-podManagementPolicy: OrderedReady
+# -- Seconds a new pod must be Ready before the rollout continues, so load
+# balancers and kube-proxy pick it up before the next pod is taken down.
+minReadySeconds: 10
+
+# -- Pod management policy. `Parallel`: with a shared data store the nodes are
+# independent, and a pod that cannot start must not stop the others from being
+# (re)created, which `OrderedReady` would do. Immutable after the first
+# install.
+podManagementPolicy: Parallel
+
+# -- Seconds to keep serving after the pod is marked terminating, before
+# Stalwart receives SIGTERM. This gives endpoint removal time to reach kube-proxy
+# and the load balancer, so no new connections land on a stopping pod. Needs
+# Kubernetes >= 1.30 (native preStop sleep). 0 disables it. Must be lower
+# than terminationGracePeriodSeconds.
+preStopSleepSeconds: 10
 
 # -- Revision history to keep.
 revisionHistoryLimit: 5
@@ -550,10 +569,45 @@ tolerations: []
 # -- Affinity. Overrides `podAntiAffinityPreset` when set.
 affinity: {}
 # -- Pod anti-affinity preset used when `affinity` is empty: `soft`, `hard`
-# or `""` (none).
+# or `""` (none). Use `hard` in production clusters with enough nodes, so a
+# single node failure never takes down two Stalwart replicas.
 podAntiAffinityPreset: soft
-# -- Topology spread constraints.
+# -- Topology spread constraints. When empty and more than one replica can run,
+# the chart spreads pods across zones (see `zoneSpread`).
 topologySpreadConstraints: []
+zoneSpread:
+  # -- Spread pods across `topology.kubernetes.io/zone` when running more
+  # than one replica and `topologySpreadConstraints` is empty.
+  enabled: true
+  # -- `ScheduleAnyway` (best effort) or `DoNotSchedule` (strict).
+  whenUnsatisfiable: ScheduleAnyway
+  # -- Maximum skew between zones.
+  maxSkew: 1
+
+# Horizontal Pod Autoscaler. Only for a shared data store: with external
+# stores the nodes are stateless and any node can serve any account. Don't
+# autoscale releases that serve push shards (STALWART_PUSH_SHARD) or the
+# background role (taskScheduler, spamClassifierTraining).
+autoscaling:
+  # -- Create an HPA. `replicaCount` is then only the initial size.
+  enabled: false
+  # -- Minimum replicas (2+ for high availability).
+  minReplicas: 2
+  # -- Maximum replicas.
+  maxReplicas: 6
+  # -- Target average CPU utilisation (% of requests).
+  targetCPUUtilizationPercentage: 70
+  # -- Target average memory utilisation (% of requests). Empty: not used.
+  targetMemoryUtilizationPercentage: ""
+  # -- HPA scaling behavior. Scale down slowly: long-lived IMAP/JMAP sessions
+  # are dropped and have to reconnect.
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 300
 
 # -- DNS policy. Mail servers rely heavily on DNS (MX, SPF, DKIM, DMARC,
 # DNSBL); consider a dedicated resolver via dnsConfig.
@@ -577,6 +631,9 @@ podDisruptionBudget:
   minAvailable: ""
   # -- Maximum unavailable pods.
   maxUnavailable: 1
+  # -- Let node drains evict pods that are not Ready (e.g. crash-looping),
+  # so a broken pod cannot block cluster maintenance.
+  unhealthyPodEvictionPolicy: AlwaysAllow
 
 networkPolicy:
   # -- Create a NetworkPolicy.

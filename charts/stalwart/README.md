@@ -51,7 +51,7 @@ Then follow the printed notes:
 
 | Area | Default | Why |
 |------|---------|-----|
-| Workload | `StatefulSet`, 1 replica | Stable pod names (node hostnames) and a PVC per pod. |
+| Workload | `StatefulSet` (`Parallel`), 1 replica | Stable pod names = stable node-id leases. See [High availability](#high-availability) for why it's not a Deployment. |
 | Image | pinned `v1.2.4`; `image.digest` is supported | Reproducible deploys; avoids the floating `latest`/`v1` tags. |
 | Storage | Embedded RocksDB on a 20Gi PVC, `Retain` on delete and scale-down. With PostgreSQL/MySQL, no PVC (`persistence.enabled: auto`). | Mail is not deleted when the release is uninstalled. |
 | Security | `restricted` Pod Security Standard: non-root UID 2000, read-only root FS, `drop: ALL` + `NET_BIND_SERVICE`, `RuntimeDefault` seccomp | Least privilege. `NET_BIND_SERVICE` is needed to bind ports below 1024 as non-root. |
@@ -62,7 +62,7 @@ Then follow the printed notes:
 | Probes | startup (up to 5 min), liveness `/healthz/live`, readiness `/healthz/ready` on 8080 | Startup probe protects RocksDB recovery after an unclean shutdown. |
 | Secrets | random 32-char recovery admin password, kept across upgrades; `existingSecret` supported | No default passwords. |
 | Rollouts | checksum annotations on config and Secret | Config changes restart pods. |
-| Availability | PDB (`maxUnavailable: 1`), soft pod anti-affinity, 60s grace period | Drains in-flight SMTP/IMAP sessions on shutdown. |
+| Availability | PDB (`maxUnavailable: 1`), soft pod anti-affinity, zone spread when >1 replica, `preStop` sleep + 60s grace period | No traffic to stopping pods; drains in-flight SMTP/IMAP sessions on shutdown. |
 | Resources | requests 250m / 512Mi, memory limit 2Gi, no CPU limit | Avoids CPU throttling while still bounding memory. Tune for your load. |
 | Guardrails | rendering fails for >1 replica on RocksDB/SQLite, or a local store without persistence | Prevents split-brain and data loss. |
 
@@ -313,33 +313,148 @@ dataStore:
     # extraVolumes/extraVolumeMounts, secrets via extraEnvFrom
 ```
 
-### Clustering
+## High availability
 
-For high availability, run several nodes against the shared database:
+### Architecture
+
+A Stalwart cluster has no primary node and no quorum: *"any node can serve any
+account over any protocol"*, and *"nodes hold no data of their own, apart from
+caches"* ([cluster docs](https://stalw.art/docs/cluster/)). All state lives in
+shared stores:
+
+| Store | HA option | Notes |
+|-------|-----------|-------|
+| Data store | PostgreSQL / MySQL (with replication, e.g. CloudNativePG), FoundationDB | RocksDB/SQLite can't be shared. The chart refuses more than one replica with them. |
+| Blob store | S3-compatible, or the data store (default) | Message bodies |
+| Search store | the data store (default) or a search engine | |
+| In-memory store | Redis or Stalwart Keep | Rate limits, locks, short-lived state |
+| Coordinator | Keep, Redis, NATS, Kafka/Redpanda | Cluster events: cache invalidation, settings reloads. Peer-to-peer (Zenoh) is not in the official image. |
+
+Two nodes are the minimum to survive the loss of one. Three let you lose one
+node while another is down for maintenance. The outbound queue is in the data
+store and its items are locked, so any node can deliver mail queued by a node
+that failed.
+
+### Why a StatefulSet, when the nodes are stateless?
+
+The StatefulSet is not there for storage. In HA mode the chart creates no
+volumes (`persistence.enabled: auto`). It is there for **stable node
+identity**:
+
+- **Node IDs:** each node leases a node ID (0–511) in the shared data store,
+  keyed by its hostname (`STALWART_HOSTNAME`, set to the pod name). A
+  StatefulSet pod keeps its name (`stalwart-0`, `stalwart-1`, ...) across
+  restarts and rollouts, so it gets its own ID back. Deployment pods get a new
+  random name on every rollout, take a fresh ID each time, and leave stale
+  leases behind that can only be reused after one hour. A node that finds all
+  512 IDs leased fails to start.
+- **Monitoring:** stable names give stable per-node identities in Stalwart's
+  cluster view, logs and metrics.
+- **Upstream:** this is what Stalwart documents for Kubernetes: *"each group
+  is a separate StatefulSet, installed as its own Helm release"*.
+
+The StatefulSet is configured like a stateless workload:
+
+- **`podManagementPolicy: Parallel`:** pods start and stop independently.
+  With `OrderedReady`, a crash-looping `stalwart-0` would stop `stalwart-1`
+  from being recreated.
+- **Rolling updates** replace one pod at a time and wait for it to be Ready,
+  plus `minReadySeconds`.
+- **No PVCs.** That removes the StatefulSet's usual drawback: pods pinned to
+  the zone where their volume lives.
+
+### Recommended setup
 
 ```yaml
 replicaCount: 3
-podAntiAffinityPreset: hard
+podAntiAffinityPreset: hard        # never two nodes on one Kubernetes node
+zoneSpread:
+  whenUnsatisfiable: DoNotSchedule # strict zone spread (needs >= 3 zones)
+priorityClassName: mail-critical   # optional
 dataStore:
   type: postgresql
   postgresql:
-    host: postgres.database.svc.cluster.local
-    existingSecret: stalwart-db
+    host: stalwart-db-rw.database.svc.cluster.local
+    existingSecret: stalwart-db-app
+    tls:
+      enabled: true
+      caSecret: {name: stalwart-db-ca}
+features:
+  hostname: mail.example.org
+  defaultDomain: example.org
+configPlan:
+  auth:
+    existingSecret: stalwart-cli   # API key (STALWART_TOKEN)
 ```
 
-Start with one replica. Once it is running, configure an in-memory store
-(Redis or Stalwart Keep) and the cluster coordinator in the WebUI, and
-optionally an S3 blob store. Then scale up. Size the database's
-`max_connections` for `replicas × poolMaxConnections`.
+Bring a new cluster up in this order:
 
-Notes:
+1. Install with `replicaCount: 1`.
+2. Configure the in-memory store (Redis or Keep) and then the coordinator, in
+   the WebUI or with `configPlan.extraOperations`. The in-memory store must
+   exist before the coordinator.
+3. Scale to 3.
 
-- Each node takes a node ID (0–511) from a lease in the shared store, keyed by
-  its hostname. The chart sets `STALWART_HOSTNAME` to the pod name, which is
-  unique and stable in a StatefulSet.
-- Node clocks must be synchronised (NTP).
-- For dedicated roles (e.g. separate SMTP-in and JMAP nodes), install one
-  release per role and set `stalwart.role` and `stalwart.pushShard`.
+Size PostgreSQL's `max_connections` for `replicas × poolMaxConnections`.
+Keep node clocks synchronised (NTP), since leases and record IDs are
+time-based.
+
+What the chart provides for availability:
+
+| Concern | Default |
+|---------|---------|
+| Spread | soft anti-affinity per Kubernetes node; zone spread when >1 replica (`zoneSpread`) |
+| Voluntary disruptions | PDB `maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow` (a broken pod can't block node drains) |
+| Rollouts | one pod at a time, `minReadySeconds: 10`, readiness `/healthz/ready` (503 while the data store is unavailable) |
+| Graceful shutdown | `preStop` sleep 10s (endpoint removal reaches kube-proxy/LB first), then 60s grace for SMTP/IMAP sessions. IMAP/JMAP clients reconnect to another node; SMTP clients retry. |
+| Client IP | `externalTrafficPolicy: Local` (only nodes running a pod receive traffic, and no SNAT), or the PROXY protocol |
+| Load balancing | no session affinity needed (any node serves any account) |
+| Scaling | optional HPA (`autoscaling.*`, conservative scale-down) |
+
+### Role-split topologies
+
+For larger installations, Stalwart recommends groups of nodes per kind of
+work, defined as `ClusterRole` objects: `access` (IMAP/JMAP/HTTP and push),
+`transfer` (SMTP in/out, task queue) and `background` (indexing, maintenance,
+spam training). Install **one release per group** against the same database:
+
+```bash
+helm install mail-access     ./charts/stalwart -f common.yaml -f access.yaml      # stalwart.role=access
+helm install mail-transfer   ./charts/stalwart -f common.yaml -f transfer.yaml    # stalwart.role=transfer
+helm install mail-background ./charts/stalwart -f common.yaml -f background.yaml  # stalwart.role=background, service.enabled=false
+```
+
+Rules:
+
+- **Define roles first.** The roles must exist in Stalwart before a release
+  refers to them. A node whose role is missing logs an error and runs
+  everything.
+- **Mail delivery.** At least one group needs the `outboundMta` task, or mail
+  is accepted but never delivered.
+- **Single-node tasks.** `taskScheduler` and `spamClassifierTraining` should
+  run on one node only (`background`, `replicaCount: 1`, no autoscaling).
+- **Push shards.** `pushNotifications` needs exactly one node per push shard
+  (`stalwart.pushShard`). The chart refuses autoscaling together with a push
+  shard.
+- **Shared settings.** Settings are global, not per release. Manage
+  `features`/`configPlan` in **one** release only, and set
+  `configPlan.enabled: false` in the others. This matters most for
+  `features.manageListeners`: it deletes every listener that isn't enabled in
+  *that* release, including listeners the other groups use.
+- **Health checks.** Every group needs the plain HTTP listener (8080) for its
+  probes.
+
+### Caveats
+
+- **Settings reload.** The config Job sends `Action/ReloadSettings` to one node
+  through the Service. Other nodes pick up the change through the coordinator.
+  Without a coordinator, restart the StatefulSet
+  (`kubectl rollout restart statefulset/...`).
+- **Immutable fields.** `podManagementPolicy` and `persistence` can't be
+  changed on an existing StatefulSet. Changing them needs
+  `kubectl delete statefulset --cascade=orphan` and a new `helm upgrade`.
+- **ACME in a cluster.** Certificates and ACME settings are stored in the
+  shared data store. The Stalwart docs don't specify which node renews them.
 
 ## Secrets
 
@@ -378,6 +493,11 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `image.tag` | `""` (appVersion) | Image tag |
 | `image.digest` | `""` | Pin by digest (takes precedence over the tag) |
 | `replicaCount` | `1` | Nodes. >1 requires PostgreSQL/MySQL/FoundationDB |
+| `autoscaling.enabled` | `false` | HPA (shared data store only) |
+| `podManagementPolicy` | `Parallel` | Immutable after install |
+| `minReadySeconds` / `preStopSleepSeconds` | `10` / `10` | Rollout pacing and connection draining |
+| `zoneSpread.enabled` | `true` | Spread across zones when >1 replica |
+| `service.enabled` | `true` | Public Service (disable for e.g. a background group) |
 | `dataStore.type` | `rocksdb` | `rocksdb`, `postgresql`, `mysql`, `custom` |
 | `dataStore.postgresql.host` / `.port` / `.database` / `.username` | `""` / `5432` / `stalwart` / `stalwart` | PostgreSQL connection |
 | `dataStore.postgresql.existingSecret` / `.existingSecretPasswordKey` | `""` / `password` | Secret holding the DB password |

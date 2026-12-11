@@ -275,6 +275,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "enabled": {
+          "type": "boolean"
         }
       }
     },
@@ -423,6 +426,13 @@
           "type": [
             "string",
             "integer"
+          ]
+        },
+        "unhealthyPodEvictionPolicy": {
+          "enum": [
+            "",
+            "IfHealthyBudget",
+            "AlwaysAllow"
           ]
         }
       }
@@ -834,6 +844,65 @@
           "minimum": 0
         },
         "resources": {
+          "type": "object"
+        }
+      }
+    },
+    "minReadySeconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "preStopSleepSeconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "zoneSpread": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "whenUnsatisfiable": {
+          "enum": [
+            "ScheduleAnyway",
+            "DoNotSchedule"
+          ]
+        },
+        "maxSkew": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "autoscaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "targetCPUUtilizationPercentage": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "targetMemoryUtilizationPercentage": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "behavior": {
           "type": "object"
         }
       }

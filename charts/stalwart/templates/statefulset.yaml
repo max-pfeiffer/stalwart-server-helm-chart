@@ -6,9 +6,12 @@ metadata:
   labels:
     {{- include "stalwart.labels" . | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
   serviceName: {{ include "stalwart.headlessServiceName" . }}
   podManagementPolicy: {{ .Values.podManagementPolicy }}
+  minReadySeconds: {{ .Values.minReadySeconds }}
   revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
   {{- with .Values.updateStrategy }}
   updateStrategy:
@@ -228,6 +231,14 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- if and (gt (int .Values.preStopSleepSeconds) 0) (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version) }}
+          lifecycle:
+            # Keep serving until the endpoint removal has propagated, then let
+            # Stalwart close sessions on SIGTERM.
+            preStop:
+              sleep:
+                seconds: {{ int .Values.preStopSleepSeconds }}
+          {{- end }}
           volumeMounts:
             - name: etc
               mountPath: /etc/stalwart
@@ -322,9 +333,17 @@ spec:
                 matchLabels:
                   {{- include "stalwart.selectorLabels" . | nindent 18 }}
       {{- end }}
-      {{- with .Values.topologySpreadConstraints }}
+      {{- if .Values.topologySpreadConstraints }}
       topologySpreadConstraints:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+      {{- else if and .Values.zoneSpread.enabled (include "stalwart.multiReplica" .) }}
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.zoneSpread.maxSkew }}
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: {{ .Values.zoneSpread.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "stalwart.selectorLabels" . | nindent 14 }}
       {{- end }}
   {{- if include "stalwart.persistenceEnabled" . }}
   volumeClaimTemplates:

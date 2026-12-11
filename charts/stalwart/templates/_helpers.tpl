@@ -316,6 +316,15 @@ true
 {{- end }}
 
 {{/*
+Whether more than one replica can run (static replicas or autoscaling).
+*/}}
+{{- define "stalwart.multiReplica" -}}
+{{- if or (gt (int .Values.replicaCount) 1) .Values.autoscaling.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
 Whether the chart manages a Secret.
 */}}
 {{- define "stalwart.createSecret" -}}
@@ -372,10 +381,22 @@ Validate values that would otherwise produce a broken deployment.
 {{- if and (gt (int .Values.replicaCount) 1) (include "stalwart.isLocalStore" .) }}
 {{- fail (printf "replicaCount=%d requires a shared DataStore (PostgreSQL, MySQL, FoundationDB). '%s' is local to each pod and cannot be clustered." (int .Values.replicaCount) $type) }}
 {{- end }}
+{{- if and .Values.autoscaling.enabled (include "stalwart.isLocalStore" .) }}
+{{- fail (printf "autoscaling requires a shared DataStore (PostgreSQL, MySQL, FoundationDB); '%s' is local to each pod." $type) }}
+{{- end }}
+{{- if and .Values.autoscaling.enabled (gt (int .Values.autoscaling.minReplicas) (int .Values.autoscaling.maxReplicas)) }}
+{{- fail "autoscaling.minReplicas must not be greater than autoscaling.maxReplicas" }}
+{{- end }}
+{{- if and .Values.autoscaling.enabled .Values.stalwart.pushShard }}
+{{- fail "autoscaling must not be used with stalwart.pushShard: each push shard must be served by exactly one node, otherwise notifications are sent more than once." }}
+{{- end }}
+{{- if ge (int .Values.preStopSleepSeconds) (int .Values.terminationGracePeriodSeconds) }}
+{{- fail "preStopSleepSeconds must be lower than terminationGracePeriodSeconds, or Stalwart is killed without a graceful shutdown" }}
+{{- end }}
 {{- if and (include "stalwart.isLocalStore" .) (not (include "stalwart.persistenceEnabled" .)) }}
 {{- fail (printf "persistence.enabled=false with the local '%s' DataStore would lose all mail on pod restart. Enable persistence or use an external database." $type) }}
 {{- end }}
-{{- if and (gt (int .Values.replicaCount) 1) (eq (toString .Values.persistence.enabled) "true") (not (include "stalwart.isLocalStore" .)) }}
+{{- if and (include "stalwart.multiReplica" .) (eq (toString .Values.persistence.enabled) "true") (not (include "stalwart.isLocalStore" .)) }}
 {{- fail "persistence.enabled=true with replicaCount>1 gives every node its own volume; a filesystem blob store would not be shared. Use an S3/database blob store and persistence.enabled=auto." }}
 {{- end }}
 {{- if and (include "stalwart.configJobEnabled" .) (not .Values.configPlan.auth.existingSecret) (or (not .Values.recoveryAdmin.enabled) .Values.recoveryAdmin.existingSecret) }}
