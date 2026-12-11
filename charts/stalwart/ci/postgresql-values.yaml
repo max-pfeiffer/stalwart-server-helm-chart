@@ -1,0 +1,18 @@
+# CI: external PostgreSQL DataStore (deployed by .github/ci/postgresql.yaml).
+service:
+  type: ClusterIP
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
+dataStore:
+  type: postgresql
+  postgresql:
+    host: postgres.ci-db.svc.cluster.local
+    database: stalwart
+    username: stalwart
+    # Plain password here: ct installs into a random namespace, so a Secret
+    # from another namespace cannot be referenced.
+    password: ci-postgres-password

@@ -39,5 +39,10 @@ jobs:
 
       - uses: helm/kind-action@v1
 
+      - name: Deploy PostgreSQL for the external database test
+        run: |
+          kubectl apply -f .github/ci/postgresql.yaml
+          kubectl -n ci-db rollout status deployment/postgres --timeout=180s
+
       - name: Install and test
         run: ct install --config ct.yaml --all

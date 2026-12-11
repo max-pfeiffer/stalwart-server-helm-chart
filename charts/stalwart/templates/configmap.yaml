@@ -8,4 +8,4 @@ metadata:
     {{- include "stalwart.labels" . | nindent 4 }}
 data:
   config.json: |
-    {{- toPrettyJson .Values.config | nindent 4 }}
+    {{- include "stalwart.dataStoreConfig" . | fromJson | toPrettyJson | nindent 4 }}

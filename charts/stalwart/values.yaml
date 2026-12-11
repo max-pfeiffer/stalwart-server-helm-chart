@@ -26,31 +26,118 @@ image:
 # -- Image pull secrets.
 imagePullSecrets: []
 
-# -- Number of Stalwart nodes. Keep at 1 unless `config` points at a shared
-# DataStore (PostgreSQL, MySQL, FoundationDB) and a blob store, in-memory store
-# and coordinator are configured. The chart refuses to scale a local
-# RocksDB/SQLite store beyond one replica.
+# -- Number of Stalwart nodes. Keep at 1 unless the DataStore is shared
+# (PostgreSQL, MySQL, FoundationDB) and an in-memory store and coordinator are
+# configured in Stalwart. The chart refuses to scale a local RocksDB/SQLite
+# store beyond one replica.
 replicaCount: 1
 
-# -- Contents of `/etc/stalwart/config.json`. Only the DataStore object belongs
-# here. Reference secrets via environment variables
-# (`{"@type": "EnvironmentVariable", "variableName": "..."}`) and supply them
-# through `extraSecretEnv` or `extraEnvFrom`; never put passwords here, as this
-# is rendered into a ConfigMap.
-config:
-  "@type": RocksDb
-  path: /var/lib/stalwart
-# Example: external PostgreSQL DataStore (combine with persistence.enabled=false
-# and an STALWART_DB_PASSWORD entry in extraSecretEnv or extraEnvFrom).
-# config:
-#   "@type": PostgreSql
-#   host: postgres.database.svc.cluster.local
-#   port: 5432
-#   database: stalwart
-#   authUsername: stalwart
-#   authSecret:
-#     "@type": EnvironmentVariable
-#     variableName: STALWART_DB_PASSWORD
+# The DataStore is rendered into /etc/stalwart/config.json. It is the only
+# file-based Stalwart configuration; everything else lives in the DataStore.
+# With PostgreSQL or MySQL, the blob and full-text search stores default to the
+# same database, so a single external database is enough for one node.
+# See https://stalw.art/docs/ref/object/data-store/
+dataStore:
+  # -- `rocksdb` (embedded, single node), `postgresql`, `mysql`, or `custom`
+  # (raw DataStore object in `dataStore.custom`, e.g. FoundationDb or Sqlite).
+  type: rocksdb
+
+  rocksdb:
+    # -- Data directory (on the persistent volume).
+    path: /var/lib/stalwart
+    # -- Extra RocksDb fields (blobSize, bufferSize, cacheSize, poolWorkers).
+    extraConfig: {}
+
+  postgresql:
+    # -- Hostname of the PostgreSQL server (required), e.g. the `-rw` Service
+    # of a CloudNativePG cluster.
+    host: ""
+    # -- Port.
+    port: 5432
+    # -- Database name.
+    database: stalwart
+    # -- Username.
+    username: stalwart
+    # -- Password. Stored in the chart's Secret. Prefer `existingSecret`.
+    password: ""
+    # -- Existing Secret holding the password (e.g. `<cluster>-app` created by
+    # CloudNativePG).
+    existingSecret: ""
+    # -- Key in `existingSecret` holding the password.
+    existingSecretPasswordKey: password
+    # -- Extra libpq connection options (`options` field).
+    options: ""
+    # -- Maximum pool connections per node. Empty: 4 per CPU core (16-32).
+    poolMaxConnections: ""
+    tls:
+      # -- Connect with TLS (`useTls`).
+      enabled: false
+      # -- Skip server certificate verification. Avoid in production.
+      allowInvalidCerts: false
+      # -- Verify the server hostname. `false` with a CA corresponds to
+      # sslmode=verify-ca.
+      verifyHostname: true
+      # -- Secret with the CA certificate used to verify the server.
+      caSecret:
+        name: ""
+        key: ca.crt
+      # -- Secret (type kubernetes.io/tls) with a client certificate for mTLS
+      # authentication (keys tls.crt / tls.key).
+      clientCertSecret:
+        name: ""
+    # -- Extra PostgreSql DataStore fields merged into the rendered object
+    # (e.g. connectTimeout, responseTimeout, poolRecyclingMethod).
+    extraConfig: {}
+
+  mysql:
+    # -- Hostname of the MySQL/MariaDB server (required).
+    host: ""
+    # -- Port.
+    port: 3306
+    # -- Database name.
+    database: stalwart
+    # -- Username.
+    username: stalwart
+    # -- Password. Stored in the chart's Secret. Prefer `existingSecret`.
+    password: ""
+    # -- Existing Secret holding the password.
+    existingSecret: ""
+    # -- Key in `existingSecret` holding the password.
+    existingSecretPasswordKey: password
+    # -- Maximum pool connections per node. Empty: 4 per CPU core (16-32).
+    poolMaxConnections: ""
+    tls:
+      # -- Connect with TLS (`useTls`).
+      enabled: false
+      # -- Skip server certificate verification. Avoid in production.
+      allowInvalidCerts: false
+      # -- Secret with the CA certificate used to verify the server.
+      caSecret:
+        name: ""
+        key: ca.crt
+      # -- Secret (type kubernetes.io/tls) with a client certificate for mTLS.
+      clientCertSecret:
+        name: ""
+    # -- Extra MySql DataStore fields merged into the rendered object
+    # (e.g. idleTimeout, maxAllowedPacket, poolMinConnections).
+    extraConfig: {}
+
+  # -- Raw DataStore object used when `type: custom`. Never put passwords
+  # here (it is rendered into a ConfigMap); reference them with
+  # `{"@type": "EnvironmentVariable", "variableName": "..."}` and provide the
+  # variable via `extraSecretEnv` or `extraEnvFrom`.
+  custom: {}
+
+  # Init container that waits until the database accepts TCP connections, so
+  # Stalwart does not crash-loop while the database is starting
+  # (postgresql/mysql only).
+  waitForDatabase:
+    # -- Enable the wait-for-database init container.
+    enabled: true
+    # -- Image providing `nc`.
+    image: docker.io/library/busybox:1.37.0
+    # -- Give up (and let the pod restart) after this many seconds.
+    timeoutSeconds: 300
 
 stalwart:
   # -- Set STALWART_HOSTNAME to the pod name. Each cluster node needs a unique
@@ -217,10 +304,11 @@ ingress:
   #      - mail.example.org
 
 persistence:
-  # -- Create a PersistentVolumeClaim per pod for /var/lib/stalwart. Required
-  # for the local RocksDB store. With an external DataStore an emptyDir is used
-  # instead when disabled.
-  enabled: true
+  # -- PersistentVolumeClaim per pod for /var/lib/stalwart. `auto` creates one
+  # for local stores (RocksDB, SQLite) and uses an emptyDir for external
+  # databases. Set `true` to force a volume with an external database, e.g.
+  # for a filesystem blob store on a single node.
+  enabled: auto
   # -- StorageClass. Empty uses the cluster default.
   storageClass: ""
   # -- Access modes.
@@ -379,7 +467,7 @@ networkPolicy:
   mailFrom: []
   # -- Allow all egress. A mail server needs to reach arbitrary hosts on port
   # 25, DNS, ACME and its data stores. Set to false to restrict egress to DNS,
-  # SMTP (25/465/587), HTTPS (443) and `extraEgress`.
+  # SMTP (25/465/587), HTTPS (443), the PostgreSQL/MySQL port and `extraEgress`.
   allowAllEgress: true
   # -- Additional egress rules (e.g. database, S3, Redis).
   extraEgress: []

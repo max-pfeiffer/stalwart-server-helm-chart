@@ -50,9 +50,19 @@ accepted or delivered. Set recoveryMode.enabled=false when you are done.
 4. service.type is ClusterIP, so the mail ports are reachable only inside the cluster.
    Expose them at layer 4 (LoadBalancer, NodePort or an external TCP proxy).
 {{- end }}
-{{- if and (gt (int .Values.replicaCount) 1) }}
+{{- $db := include "stalwart.externalDb" . | fromJson }}
+{{- if $db }}
 
-Clustering: {{ .Values.replicaCount }} replicas share the "{{ index .Values.config "@type" }}" DataStore. Make sure a
-blob store, in-memory store and coordinator are configured, and that node clocks are
+DataStore: {{ .Values.dataStore.type }} at {{ $db.host }}:{{ $db.port | int }}, database "{{ $db.database }}".
+{{- if not $db.tls.enabled }}
+   TLS to the database is disabled. Enable dataStore.{{ .Values.dataStore.type }}.tls if traffic leaves
+   a trusted network.
+{{- end }}
+   Back up this database: it holds all mail, accounts and configuration.
+{{- end }}
+{{- if gt (int .Values.replicaCount) 1 }}
+
+Clustering: {{ .Values.replicaCount }} replicas share the DataStore. Configure an in-memory store
+(Redis or Stalwart Keep) and a cluster coordinator in Stalwart, and keep node clocks
 synchronised (NTP).
 {{- end }}

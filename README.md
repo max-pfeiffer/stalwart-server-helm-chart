@@ -19,7 +19,7 @@ helm template test charts/stalwart -f charts/stalwart/ci/hardened-values.yaml
 
 CI ([.github/workflows/lint-test.yaml](.github/workflows/lint-test.yaml)) runs
 kubeconform, `ct lint`, and `ct install` on a kind cluster for every value file
-in `charts/stalwart/ci/`.
+in `charts/stalwart/ci/`, including an install against a real PostgreSQL.
 
 ## License
 

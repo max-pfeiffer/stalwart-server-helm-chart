@@ -67,6 +67,14 @@ spec:
           protocol: TCP
         - port: 443
           protocol: TCP
+    {{- $db := include "stalwart.externalDb" . | fromJson }}
+    {{- if $db }}
+    # External database ({{ .Values.dataStore.type }}). Add `to:` peers via
+    # extraEgress if you want to restrict it to the database pods.
+    - ports:
+        - port: {{ $db.port | int }}
+          protocol: TCP
+    {{- end }}
     # Other nodes of this release
     - to:
         - podSelector:
