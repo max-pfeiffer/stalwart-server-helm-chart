@@ -22,11 +22,34 @@ security, secrets). Everything else is set up in Stalwart after the first start.
 
 ## Installing
 
+The chart is published as an OCI artifact on GitHub Container Registry and
+signed with [cosign](https://docs.sigstore.dev/) (keyless, from the release
+workflow). The commands in this README use these two variables:
+
 ```bash
-helm install stalwart ./charts/stalwart \
+CHART=oci://ghcr.io/max-pfeiffer/charts/stalwart
+VERSION=0.1.0  # x-release-please-version
+
+helm install stalwart "$CHART" --version "$VERSION" \
   --namespace mail --create-namespace \
   --set stalwart.publicUrl=https://mail.example.org
 ```
+
+Pin `--version`: without it, every `helm upgrade` pulls the newest chart.
+Releases and their changes are listed in [CHANGELOG.md](CHANGELOG.md) and on
+the [GitHub releases page](https://github.com/max-pfeiffer/stalwart-server-helm-chart/releases).
+
+Verify the signature before installing (optional):
+
+```bash
+cosign verify "ghcr.io/max-pfeiffer/charts/stalwart:$VERSION" \
+  --certificate-identity https://github.com/max-pfeiffer/stalwart-server-helm-chart/.github/workflows/release.yaml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Argo CD and Flux can use the same OCI reference
+(`ghcr.io/max-pfeiffer/charts`, chart `stalwart`). For Argo CD, read the
+[GitOps](#gitops-argo-cd-helm-template) section first.
 
 Then follow the printed notes:
 
@@ -43,7 +66,7 @@ Then follow the printed notes:
    administrator.
 4. Turn off the recovery admin, which has full access while it is set:
    ```bash
-   helm upgrade stalwart ./charts/stalwart -n mail --reuse-values \
+   helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
      --set recoveryAdmin.enabled=false
    ```
 
@@ -525,9 +548,9 @@ work, defined as `ClusterRole` objects: `access` (IMAP/JMAP/HTTP and push),
 spam training). Install **one release per group** against the same database:
 
 ```bash
-helm install mail-access     ./charts/stalwart -f common.yaml -f access.yaml      # stalwart.role=access
-helm install mail-transfer   ./charts/stalwart -f common.yaml -f transfer.yaml    # stalwart.role=transfer
-helm install mail-background ./charts/stalwart -f common.yaml -f background.yaml  # stalwart.role=background, service.enabled=false
+helm install mail-access     "$CHART" --version "$VERSION" -f common.yaml -f access.yaml      # stalwart.role=access
+helm install mail-transfer   "$CHART" --version "$VERSION" -f common.yaml -f transfer.yaml    # stalwart.role=transfer
+helm install mail-background "$CHART" --version "$VERSION" -f common.yaml -f background.yaml  # stalwart.role=background, service.enabled=false
 ```
 
 Rules:
@@ -630,7 +653,7 @@ Service exposes to the internet. The chart can't separate the two, so:
 
    ```bash
    kubectl -n mail create secret generic stalwart-cli --from-literal=STALWART_TOKEN=<api-key>
-   helm upgrade stalwart ./charts/stalwart -n mail --reuse-values \
+   helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
      --set recoveryAdmin.enabled=false --set configPlan.auth.existingSecret=stalwart-cli
    ```
 
@@ -652,7 +675,7 @@ The install notes warn while the recovery admin is enabled and 443 is public.
 If a bad configuration stops Stalwart from starting, run:
 
 ```bash
-helm upgrade stalwart ./charts/stalwart -n mail --reuse-values \
+helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
   --set recoveryMode.enabled=true --set recoveryAdmin.enabled=true
 ```
 
