@@ -149,6 +149,13 @@ High availability: {{ if .Values.autoscaling.enabled }}{{ .Values.autoscaling.mi
      official image. Without one, nodes don't share cache invalidations or settings reloads.
    - a shared blob store (S3), or the database (default with PostgreSQL/MySQL)
    Make sure node clocks are synchronised (NTP). Node-id leases are keyed by pod name.
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.allowAllEgress) (not .Values.networkPolicy.extraEgress) }}
+
+   WARNING: networkPolicy.allowAllEgress=false only allows DNS, SMTP, 443 and the
+   database port. Add the in-memory store and coordinator (e.g. Redis 6379, NATS 4222,
+   Kafka 9092) and a non-443 S3 endpoint to networkPolicy.extraEgress, or the nodes
+   can't coordinate.
+{{- end }}
 {{- if ne .Values.podAntiAffinityPreset "hard" }}
    Consider podAntiAffinityPreset=hard, so one Kubernetes node failure can't take down
    several Stalwart nodes.

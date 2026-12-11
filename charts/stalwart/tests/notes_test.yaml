@@ -25,3 +25,14 @@ tests:
     asserts:
       - notMatchRegexRaw:
           pattern: "publicly reachable"
+
+  - it: warns when restricted egress would block cluster coordination
+    set:
+      dataStore.type: postgresql
+      dataStore.postgresql.host: db
+      replicaCount: 2
+      networkPolicy.enabled: true
+      networkPolicy.allowAllEgress: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: networkPolicy.allowAllEgress=false"

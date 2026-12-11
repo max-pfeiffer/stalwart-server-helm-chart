@@ -278,8 +278,36 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "loadBalancerIP": {
+          "type": "string"
+        },
+        "loadBalancerClass": {
+          "type": "string"
+        },
+        "ipFamilies": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "IPv4",
+              "IPv6"
+            ]
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "httpService": {
       "type": "object",
@@ -288,8 +316,15 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "ingress": {
       "type": "object",
@@ -338,8 +373,15 @@
         },
         "tls": {
           "type": "array"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "persistence": {
       "type": "object",
@@ -380,9 +422,23 @@
                 "Delete"
               ]
             }
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "startupProbe": {
       "$ref": "#/definitions/probe"
@@ -435,7 +491,8 @@
             "AlwaysAllow"
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "networkPolicy": {
       "type": "object",
@@ -445,8 +502,33 @@
         },
         "allowAllEgress": {
           "type": "boolean"
+        },
+        "httpFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "mailFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "extraEgress": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "extraIngress": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "dataStore": {
       "type": "object",
@@ -1261,7 +1343,8 @@
         "rollingUpdate": {
           "type": "object"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "revisionHistoryLimit": {
       "type": "integer",

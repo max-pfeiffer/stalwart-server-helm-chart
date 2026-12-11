@@ -215,7 +215,10 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
 - **NetworkPolicy.** `networkPolicy.enabled=true` restricts 8080 to the release
   itself and the peers in `networkPolicy.httpFrom` (ingress controller,
   Prometheus). Egress is open by default, because a mail server must reach
-  arbitrary hosts on port 25.
+  arbitrary hosts on port 25. With `allowAllEgress: false`, only DNS, SMTP,
+  443 and the database port are allowed; a cluster also needs its in-memory
+  store and coordinator (e.g. Redis 6379, NATS 4222, Kafka 9092) in
+  `networkPolicy.extraEgress`, or the nodes can't coordinate.
 
 ## Gateway API
 
