@@ -45,7 +45,7 @@ jobs:
           verify=""
           if helm plugin install --help | grep -q -- "--verify"; then verify="--verify=false"; fi
           helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.3.0 $verify
-          helm unittest --strict --color charts/stalwart
+          helm unittest --strict charts/stalwart
 
       - uses: helm/kind-action@v1
 
