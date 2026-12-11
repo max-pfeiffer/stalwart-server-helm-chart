@@ -28,7 +28,7 @@ workflow). The commands in this README use these two variables:
 
 ```bash
 CHART=oci://ghcr.io/max-pfeiffer/charts/stalwart
-VERSION=0.1.0  # x-release-please-version
+VERSION=0.2.0  # x-release-please-version
 
 helm install stalwart "$CHART" --version "$VERSION" \
   --namespace mail --create-namespace \
