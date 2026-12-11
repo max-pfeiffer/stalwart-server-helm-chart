@@ -1,0 +1,69 @@
+{{- $g := .Values.gatewayApi }}
+{{- if and $g.enabled $g.gateway.create }}
+{{- $routed := include "stalwart.gatewayRoutedPorts" . | fromJson }}
+{{- $from := dict "namespaces" (dict "from" $g.gateway.allowedRoutesNamespaces) }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ include "stalwart.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+    {{- with $g.gateway.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $g.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ $g.gateway.gatewayClassName }}
+  {{- with $g.gateway.addresses }}
+  addresses:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $g.gateway.infrastructure }}
+  infrastructure:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  listeners:
+    {{- if $g.httpRoute.enabled }}
+    - name: {{ $g.gateway.web.name }}
+      protocol: HTTPS
+      port: {{ $g.gateway.web.port }}
+      {{- with $g.gateway.web.hostname }}
+      hostname: {{ . | quote }}
+      {{- end }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          {{- toYaml $g.gateway.web.certificateRefs | nindent 10 }}
+      allowedRoutes:
+        {{- toYaml $from | nindent 8 }}
+        kinds:
+          - kind: HTTPRoute
+    {{- end }}
+    {{- range $name := $routed.tcp }}
+    - name: {{ include "stalwart.gatewayListenerName" (dict "ctx" $ "port" $name) }}
+      protocol: TCP
+      port: {{ (index $.Values.ports $name).servicePort }}
+      allowedRoutes:
+        {{- toYaml $from | nindent 8 }}
+        kinds:
+          - kind: TCPRoute
+    {{- end }}
+    {{- range $name := $routed.tls }}
+    - name: {{ include "stalwart.gatewayListenerName" (dict "ctx" $ "port" $name) }}
+      protocol: TLS
+      port: {{ (index $.Values.ports $name).servicePort }}
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        {{- toYaml $from | nindent 8 }}
+        kinds:
+          - kind: TLSRoute
+    {{- end }}
+    {{- with $g.gateway.extraListeners }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

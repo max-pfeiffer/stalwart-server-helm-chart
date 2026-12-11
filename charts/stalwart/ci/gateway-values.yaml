@@ -1,0 +1,31 @@
+# CI: Gateway API resources (Gateway, HTTPRoute, TCPRoutes, TLSRoute) against
+# the experimental Gateway API CRDs installed by the workflow. No controller
+# runs in CI, so this checks that the API server accepts the resources (schema
+# and CEL validation); the Gateway itself stays unprogrammed.
+service:
+  type: ClusterIP
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
+gatewayApi:
+  enabled: true
+  gateway:
+    create: true
+    gatewayClassName: ci
+    web:
+      hostname: mail.example.org
+      certificateRefs:
+        - name: mail-example-org-tls
+  listenerNames:
+    smtp: mx
+  httpRoute:
+    hostnames: [mail.example.org]
+  tcpRoute:
+    ports: [smtp, submissions, pop3s, sieve]
+  tlsRoute:
+    enabled: true
+    ports: [imaps]
+    hostnames: [mail.example.org]

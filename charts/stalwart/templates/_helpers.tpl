@@ -355,6 +355,78 @@ value on upgrade so the password does not rotate on every `helm upgrade`.
 {{- end }}
 
 {{/*
+Gateway API: mail ports routed per route kind, as JSON {"tcp": [...], "tls": [...]}.
+Only ports enabled in .Values.ports are included.
+*/}}
+{{- define "stalwart.gatewayRoutedPorts" -}}
+{{- $g := .Values.gatewayApi }}
+{{- $out := dict "tcp" (list) "tls" (list) }}
+{{- if $g.enabled }}
+{{- range $kind := list "tcp" "tls" }}
+{{- $route := index $g (printf "%sRoute" $kind) }}
+{{- if $route.enabled }}
+{{- range $name := $route.ports }}
+{{- $p := index $.Values.ports $name }}
+{{- if and $p $p.enabled }}
+{{- $_ := set $out $kind (append (index $out $kind) $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
+{{/*
+Gateway listener name for a mail port. Args: ctx, port.
+*/}}
+{{- define "stalwart.gatewayListenerName" -}}
+{{- index .ctx.Values.gatewayApi.listenerNames .port | default .port }}
+{{- end }}
+
+{{/*
+parentRefs of a route. Args: ctx, refs (route override), section (listener
+name, or "" to leave the parentRefs untouched).
+*/}}
+{{- define "stalwart.gatewayParentRefs" -}}
+{{- $g := .ctx.Values.gatewayApi }}
+{{- $out := list }}
+{{- if $g.gateway.create }}
+{{- $ref := dict "name" (include "stalwart.fullname" .ctx) }}
+{{- if .section }}{{- $_ := set $ref "sectionName" .section }}{{- end }}
+{{- $out = append $out $ref }}
+{{- else }}
+{{- range (.refs | default $g.parentRefs) }}
+{{- $ref := deepCopy . }}
+{{- if and $.section (not (hasKey $ref "sectionName")) (not (hasKey $ref "port")) }}
+{{- $_ := set $ref "sectionName" $.section }}
+{{- end }}
+{{- $out = append $out $ref }}
+{{- end }}
+{{- end }}
+{{- toYaml $out }}
+{{- end }}
+
+{{/*
+API version of an experimental route kind. Args: ctx, kind, override.
+Picks the newest version the cluster serves, else v1alpha2.
+*/}}
+{{- define "stalwart.gatewayRouteApiVersion" -}}
+{{- if .override }}
+{{- .override }}
+{{- else }}
+{{- $v := "gateway.networking.k8s.io/v1alpha2" }}
+{{- range (list "v1alpha3" "v1") }}
+{{- $gv := printf "gateway.networking.k8s.io/%s" . }}
+{{- if $.ctx.Capabilities.APIVersions.Has (printf "%s/%s" $gv $.kind) }}
+{{- $v = $gv }}
+{{- end }}
+{{- end }}
+{{- $v }}
+{{- end }}
+{{- end }}
+
+{{/*
 Validate values that would otherwise produce a broken deployment.
 */}}
 {{- define "stalwart.validate" -}}
@@ -419,6 +491,7 @@ Validate values that would otherwise produce a broken deployment.
 {{- if and .Values.podDisruptionBudget.enabled .Values.podDisruptionBudget.minAvailable .Values.podDisruptionBudget.maxUnavailable }}
 {{- fail "podDisruptionBudget: set either minAvailable or maxUnavailable, not both" }}
 {{- end }}
+{{- include "stalwart.validateGatewayApi" . }}
 {{- end }}
 
 {{/*
@@ -472,4 +545,66 @@ volumeMounts:
     subPath: share
   - name: tmp
     mountPath: /tmp
+{{- end }}
+
+{{/*
+Gateway API validation.
+*/}}
+{{- define "stalwart.validateGatewayApi" -}}
+{{- $g := .Values.gatewayApi }}
+{{- if $g.enabled }}
+{{- $public := splitList " " (include "stalwart.publicPortNames" .) }}
+{{- $implicitTls := list "submissions" "imaps" "pop3s" "https" }}
+{{- range $name := concat $g.tcpRoute.ports $g.tlsRoute.ports }}
+{{- if not (has $name $public) }}
+{{- fail (printf "gatewayApi: unknown mail port %q (valid: %s)" $name (join ", " $public)) }}
+{{- end }}
+{{- end }}
+{{- if and $g.tcpRoute.enabled $g.tlsRoute.enabled }}
+{{- range $name := $g.tlsRoute.ports }}
+{{- if has $name $g.tcpRoute.ports }}
+{{- fail (printf "gatewayApi: port %q is in both tcpRoute.ports and tlsRoute.ports; route it one way only" $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $g.tlsRoute.enabled }}
+{{- range $name := $g.tlsRoute.ports }}
+{{- if not (has $name $implicitTls) }}
+{{- fail (printf "gatewayApi.tlsRoute: %q is not an implicit-TLS port, so it has no SNI to route by. Use tcpRoute for it (TLS ports: %s)" $name (join ", " $implicitTls)) }}
+{{- end }}
+{{- end }}
+{{- if not $g.tlsRoute.hostnames }}
+{{- fail "gatewayApi.tlsRoute.hostnames is required: TLSRoutes are matched by SNI" }}
+{{- end }}
+{{- end }}
+{{- $routed := include "stalwart.gatewayRoutedPorts" . | fromJson }}
+{{- if and (or $routed.tcp $routed.tls) (not .Values.service.enabled) }}
+{{- fail "gatewayApi: TCP/TLS routes send traffic to the public Service; set service.enabled=true (type ClusterIP is enough behind a Gateway)" }}
+{{- end }}
+{{- if $g.gateway.create }}
+{{- if not $g.gateway.gatewayClassName }}
+{{- fail "gatewayApi.gateway.gatewayClassName is required when gatewayApi.gateway.create=true" }}
+{{- end }}
+{{- if $g.httpRoute.enabled }}
+{{- if not $g.gateway.web.certificateRefs }}
+{{- fail "gatewayApi.gateway.web.certificateRefs is required for the HTTPS listener of the HTTPRoute" }}
+{{- end }}
+{{- range $name := concat $routed.tcp $routed.tls }}
+{{- if eq (int (index $.Values.ports $name).servicePort) (int $g.gateway.web.port) }}
+{{- fail (printf "gatewayApi: mail port %q and the web listener both use port %d on the Gateway" $name (int $g.gateway.web.port)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- if and $g.httpRoute.enabled (not ($g.httpRoute.parentRefs | default $g.parentRefs)) }}
+{{- fail "gatewayApi.httpRoute needs a Gateway: set gatewayApi.parentRefs (or httpRoute.parentRefs), or gatewayApi.gateway.create=true" }}
+{{- end }}
+{{- if and $routed.tcp (not ($g.tcpRoute.parentRefs | default $g.parentRefs)) }}
+{{- fail "gatewayApi.tcpRoute needs a Gateway: set gatewayApi.parentRefs (or tcpRoute.parentRefs), or gatewayApi.gateway.create=true" }}
+{{- end }}
+{{- if and $routed.tls (not ($g.tlsRoute.parentRefs | default $g.parentRefs)) }}
+{{- fail "gatewayApi.tlsRoute needs a Gateway: set gatewayApi.parentRefs (or tlsRoute.parentRefs), or gatewayApi.gateway.create=true" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

@@ -1,0 +1,29 @@
+{{- /* TCPRoutes: one per mail port, layer-4 passthrough to the public Service. */ -}}
+{{- $g := .Values.gatewayApi }}
+{{- $r := $g.tcpRoute }}
+{{- $routed := include "stalwart.gatewayRoutedPorts" . | fromJson }}
+{{- range $name := $routed.tcp }}
+{{- $port := index $.Values.ports $name }}
+---
+apiVersion: {{ include "stalwart.gatewayRouteApiVersion" (dict "ctx" $ "kind" "TCPRoute" "override" $r.apiVersion) }}
+kind: TCPRoute
+metadata:
+  name: {{ printf "%s-%s" (include "stalwart.fullname" $) $name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" $ | nindent 4 }}
+    {{- with $r.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $r.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- include "stalwart.gatewayParentRefs" (dict "ctx" $ "refs" $r.parentRefs "section" (include "stalwart.gatewayListenerName" (dict "ctx" $ "port" $name))) | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ include "stalwart.fullname" $ }}
+          port: {{ $port.servicePort }}
+{{- end }}

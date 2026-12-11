@@ -60,10 +60,56 @@ accepted or delivered. Set recoveryMode.enabled=false when you are done.
    instead of client IPs, which breaks SPF checks, DNSBLs, rate limits and auto-ban.
    Use "Local" or the PROXY protocol.
 {{- end }}
+{{- else if and (eq .Values.service.type "ClusterIP") .Values.gatewayApi.enabled (or .Values.gatewayApi.tcpRoute.enabled .Values.gatewayApi.tlsRoute.enabled) }}
+
+4. The mail ports are exposed through the Gateway API (see below). Point your MX/A/AAAA
+   records at the Gateway address, and set its reverse DNS (PTR) to your mail hostname.
 {{- else if eq .Values.service.type "ClusterIP" }}
 
 4. service.type is ClusterIP, so the mail ports are reachable only inside the cluster.
-   Expose them at layer 4 (LoadBalancer, NodePort or an external TCP proxy).
+   Expose them at layer 4 (LoadBalancer, NodePort, Gateway API TCPRoutes or an
+   external TCP proxy).
+{{- end }}
+{{- $g := .Values.gatewayApi }}
+{{- if $g.enabled }}
+{{- $routed := include "stalwart.gatewayRoutedPorts" . | fromJson }}
+
+Gateway API:
+{{- if $g.gateway.create }}
+   Gateway "{{ include "stalwart.fullname" . }}" (class {{ $g.gateway.gatewayClassName }}). Public address:
+
+     kubectl -n {{ .Release.Namespace }} get gateway {{ include "stalwart.fullname" . }} -o jsonpath='{.status.addresses[*].value}'; echo
+{{- end }}
+{{- if $g.httpRoute.enabled }}
+   HTTPRoute "{{ include "stalwart.fullname" . }}" -> {{ include "stalwart.httpServiceName" . }}:{{ .Values.httpService.port }} (WebUI, JMAP, DAV).
+{{- end }}
+{{- with $routed.tcp }}
+   TCPRoutes: {{ join ", " . }}
+{{- end }}
+{{- with $routed.tls }}
+   TLSRoutes (SNI passthrough): {{ join ", " . }}
+{{- end }}
+   Check that every route is accepted by the Gateway:
+
+     kubectl -n {{ .Release.Namespace }} get httproute,tcproute,tlsroute -l app.kubernetes.io/instance={{ .Release.Name }} -o wide
+{{- if and (or $routed.tcp $routed.tls) (ne .Values.service.type "ClusterIP") }}
+
+   WARNING: the mail ports are routed through the Gateway, but service.type is
+   "{{ .Values.service.type }}", so they are also exposed directly. Use service.type=ClusterIP.
+{{- end }}
+{{- if and (or $routed.tcp $routed.tls) (not .Values.features.proxyTrustedNetworks) }}
+
+   WARNING: behind a Gateway, Stalwart sees the proxy IP instead of the client IP, which
+   breaks SPF checks, DNSBLs, rate limits and auto-ban. Enable the PROXY protocol towards
+   the backend in your Gateway implementation and set features.proxyTrustedNetworks.
+{{- end }}
+{{- if and $g.httpRoute.enabled (ne (toString .Values.features.http.clientIpSource) "xForwardedFor") }}
+   For the HTTPRoute, set features.http.clientIpSource=xForwardedFor to log real client IPs.
+{{- end }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.httpFrom) $g.httpRoute.enabled }}
+   networkPolicy is enabled: add the Gateway proxy pods to networkPolicy.httpFrom, or the
+   HTTPRoute cannot reach port {{ .Values.ports.http.containerPort }}.
+{{- end }}
 {{- end }}
 {{- $db := include "stalwart.externalDb" . | fromJson }}
 {{- if $db }}

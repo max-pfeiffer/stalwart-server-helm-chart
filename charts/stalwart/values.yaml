@@ -432,6 +432,131 @@ ingress:
   #    hosts:
   #      - mail.example.org
 
+# Kubernetes Gateway API (gateway.networking.k8s.io). The successor of Ingress,
+# and the only standard Kubernetes API that also routes plain TCP, so it can
+# carry the mail protocols as well as the WebUI. The Gateway API CRDs and a
+# controller (Envoy Gateway, Istio, Cilium, Traefik, NGINX Gateway Fabric, ...)
+# must be installed. TCPRoute and TLSRoute need the *experimental* CRDs.
+#
+# Client IPs: a Gateway proxies connections, so Stalwart sees the proxy's IP.
+# SMTP needs the real client IP (SPF, DNSBL, rate limits, auto-ban). Enable the
+# PROXY protocol towards the backend in your Gateway implementation and set
+# features.proxyTrustedNetworks to the proxy pods' CIDR. For HTTPRoute, set
+# features.http.clientIpSource=xForwardedFor.
+gatewayApi:
+  # -- Master switch for all Gateway API resources.
+  enabled: false
+  # -- Gateways the routes attach to (name, namespace). Used by every route
+  # kind unless it sets its own parentRefs. When gateway.create=true, the
+  # chart's Gateway is used and this is ignored. For TCP/TLS routes the chart
+  # sets `sectionName` per mail port (see listenerNames), so leave it out here.
+  parentRefs: []
+  #  - name: mail-gateway
+  #    namespace: gateway-system
+  # -- Gateway listener name per mail port, used as `sectionName` of the
+  # TCP/TLS routes and as the listener name of the chart's Gateway. Defaults
+  # to the port name, e.g. `smtp`, `imaps`.
+  listenerNames: {}
+  #  smtp: mail-smtp
+
+  # Optional Gateway owned by this release, with one listener per routed mail
+  # port. Usually a platform team owns the Gateway; a dedicated one is handy
+  # for a mail server because it needs its own public IP and ports.
+  gateway:
+    # -- Create a Gateway.
+    create: false
+    # -- GatewayClass name (required when create=true).
+    gatewayClassName: ""
+    # -- Gateway annotations, e.g. `cert-manager.io/cluster-issuer` to issue
+    # the certificate of the web listener.
+    annotations: {}
+    # -- Extra Gateway labels.
+    labels: {}
+    # -- Requested addresses, e.g. a reserved static IP.
+    addresses: []
+    #  - type: IPAddress
+    #    value: 203.0.113.10
+    # -- Gateway `spec.infrastructure` (labels/annotations for the generated
+    # load balancer, parametersRef).
+    infrastructure: {}
+    # -- Namespaces allowed to attach routes to its listeners (Same or All).
+    allowedRoutesNamespaces: Same
+    # HTTPS listener for the HTTPRoute (TLS terminated at the Gateway).
+    web:
+      # -- Listener name.
+      name: web
+      # -- Listener port.
+      port: 443
+      # -- Listener hostname (optional).
+      hostname: ""
+      # -- TLS certificate Secrets for the listener (required when httpRoute
+      # is enabled), e.g. `[{name: mail-example-org-tls}]`.
+      certificateRefs: []
+    # -- Additional raw listeners, e.g. an HTTP listener on 80 for redirects.
+    extraListeners: []
+
+  # HTTPRoute for the HTTP services (WebUI, JMAP, CalDAV/CardDAV/WebDAV,
+  # autodiscover), routed to the plain HTTP listener on 8080. Same role as
+  # `ingress`.
+  httpRoute:
+    # -- Create an HTTPRoute.
+    enabled: true
+    # -- Override gatewayApi.parentRefs for this route.
+    parentRefs: []
+    # -- Hostnames.
+    hostnames: []
+    #  - mail.example.org
+    # -- Route annotations.
+    annotations: {}
+    # -- Extra route labels.
+    labels: {}
+    # -- Rules. The chart adds the backendRef (HTTP Service) to every rule
+    # that has none. Default: everything under `/`.
+    rules:
+      - matches:
+          - path:
+              type: PathPrefix
+              value: /
+
+  # TCPRoutes (experimental channel) for the mail protocols, one route per
+  # port. Works for STARTTLS and implicit-TLS ports alike: TLS stays
+  # end-to-end with Stalwart's own certificates.
+  tcpRoute:
+    # -- Create TCPRoutes.
+    enabled: true
+    # -- Mail ports to route over TCP. Ports disabled in `ports.*` are skipped.
+    ports: [smtp, submissions, submission, imap, imaps, pop3, pop3s, sieve]
+    # -- API version. Empty: the newest served version found in the cluster,
+    # or v1alpha2.
+    apiVersion: ""
+    # -- Override gatewayApi.parentRefs for these routes.
+    parentRefs: []
+    # -- Route annotations.
+    annotations: {}
+    # -- Extra route labels.
+    labels: {}
+
+  # TLSRoutes (TLS passthrough, routed by SNI) for implicit-TLS ports. Use
+  # these instead of TCPRoutes when the Gateway port is shared with other
+  # services by hostname. A port may be in tcpRoute.ports or tlsRoute.ports,
+  # not both.
+  tlsRoute:
+    # -- Create TLSRoutes.
+    enabled: false
+    # -- Implicit-TLS ports to route (submissions, imaps, pop3s, https).
+    ports: []
+    # -- SNI hostnames (required).
+    hostnames: []
+    # -- API version. Empty: the newest served version found in the cluster,
+    # or v1alpha2.
+    apiVersion: ""
+    # -- Override gatewayApi.parentRefs for these routes.
+    parentRefs: []
+    # -- Route annotations.
+    annotations: {}
+    # -- Extra route labels.
+    labels: {}
+
 persistence:
   # -- PersistentVolumeClaim per pod for /var/lib/stalwart. `auto` creates one
   # for local stores (RocksDB, SQLite) and uses an emptyDir for external

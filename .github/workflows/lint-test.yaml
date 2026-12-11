@@ -39,6 +39,13 @@ jobs:
 
       - uses: helm/kind-action@v1
 
+      # Experimental channel: includes TCPRoute and TLSRoute
+      # (ci/gateway-values.yaml).
+      - name: Install Gateway API CRDs
+        run: |
+          kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.3.0/experimental-install.yaml
+          kubectl wait --for condition=Established --timeout=60s crd/gateways.gateway.networking.k8s.io crd/httproutes.gateway.networking.k8s.io crd/tcproutes.gateway.networking.k8s.io crd/tlsroutes.gateway.networking.k8s.io
+
       - name: Deploy PostgreSQL for the external database test
         run: |
           kubectl apply -f .github/ci/postgresql.yaml

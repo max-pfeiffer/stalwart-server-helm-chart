@@ -1,0 +1,39 @@
+{{- $g := .Values.gatewayApi }}
+{{- if and $g.enabled $g.httpRoute.enabled }}
+{{- $r := $g.httpRoute }}
+{{- $backend := list (dict "name" (include "stalwart.httpServiceName" .) "port" (int .Values.httpService.port)) }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "stalwart.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+    {{- with $r.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $r.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- include "stalwart.gatewayParentRefs" (dict "ctx" . "refs" $r.parentRefs "section" ($g.gateway.create | ternary $g.gateway.web.name "")) | nindent 4 }}
+  {{- with $r.hostnames }}
+  hostnames:
+    {{- range . }}
+    - {{ . | quote }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- range $r.rules }}
+    {{- $rule := deepCopy . }}
+    {{- if not (hasKey $rule "backendRefs") }}
+    {{- $_ := set $rule "backendRefs" $backend }}
+    {{- end }}
+    - {{ toYaml $rule | indent 6 | trim }}
+    {{- else }}
+    - backendRefs:
+        {{- toYaml $backend | nindent 8 }}
+    {{- end }}
+{{- end }}

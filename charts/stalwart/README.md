@@ -197,10 +197,10 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
   needed.
 - **TLS.** Stalwart provisions certificates itself through ACME (TLS-ALPN-01
   on 443, or DNS-01). HTTP-01 needs port 80, which has no default listener.
-- **Ingress (optional).** Use `ingress.*` to serve the WebUI, JMAP and
-  CalDAV/CardDAV through your ingress controller with cert-manager. The backend
-  is the plain-HTTP listener. The mail protocols always go through the L4
-  Service.
+- **Ingress or Gateway API (optional).** Use `ingress.*` to serve the WebUI,
+  JMAP and CalDAV/CardDAV through your ingress controller with cert-manager.
+  The backend is the plain-HTTP listener. An Ingress can't carry the mail
+  protocols; the [Gateway API](#gateway-api) can carry both.
 - **Backups.** With RocksDB, snapshot the PVC (e.g. Velero/CSI snapshots).
   With PostgreSQL/MySQL, use the database's own backups, e.g. point-in-time
   recovery. The `Retain` policy alone is not a backup.
@@ -214,6 +214,107 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
   itself and the peers in `networkPolicy.httpFrom` (ingress controller,
   Prometheus). Egress is open by default, because a mail server must reach
   arbitrary hosts on port 25.
+
+## Gateway API
+
+The chart can expose Stalwart through the
+[Kubernetes Gateway API](https://gateway-api.sigs.k8s.io/), the successor of
+Ingress. Unlike Ingress, it also routes plain TCP, so one Gateway can carry the
+mail protocols as well as the WebUI. Everything is off by default
+(`gatewayApi.enabled=false`).
+
+| Resource | API | Routes | Backend |
+|----------|-----|--------|---------|
+| `HTTPRoute` | `v1` (standard channel) | WebUI, JMAP, CalDAV/CardDAV, autodiscover; TLS terminated at the Gateway | `<release>-http:8080` |
+| `TCPRoute` (one per port) | `v1alpha2` (experimental channel) | `smtp`, `submission(s)`, `imap(s)`, `pop3(s)`, `sieve`; TLS stays end-to-end with Stalwart's certificates | public Service |
+| `TLSRoute` (one per port, optional) | experimental channel | implicit-TLS ports (`submissions`, `imaps`, `pop3s`, `https`) by SNI, passthrough | public Service |
+| `Gateway` (optional) | `v1` | one listener per routed port, plus an HTTPS listener for the HTTPRoute | – |
+
+Requirements:
+
+- The Gateway API CRDs, and the **experimental** CRDs for TCPRoute/TLSRoute.
+- A controller that supports the route kinds you use. TCPRoute is supported by
+  Envoy Gateway, Istio, Cilium, Traefik, Kong and NGINX Gateway Fabric, among
+  others. Check your controller's conformance report.
+- The route API version is picked from what the cluster serves (`v1`, then
+  `v1alpha3`, then `v1alpha2`). Override it with `tcpRoute.apiVersion` /
+  `tlsRoute.apiVersion` if needed, e.g. with `helm template`.
+
+### Attaching to an existing Gateway
+
+Usually a platform team owns the Gateway. Point the routes at it, and give
+its listeners the names of the mail ports (or map them with `listenerNames`).
+The chart sets `sectionName` on every TCP/TLS route.
+
+```yaml
+service:
+  type: ClusterIP            # the Gateway is the only entry point
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: shared-gateway
+      namespace: gateway-system
+  listenerNames:
+    smtp: mail-smtp          # Gateway listener for port 25
+  httpRoute:
+    hostnames: [mail.example.org]
+    parentRefs:              # e.g. a different listener for HTTPS
+      - name: shared-gateway
+        namespace: gateway-system
+        sectionName: https
+```
+
+The Gateway's listeners must allow routes from the release namespace
+(`allowedRoutes.namespaces`).
+
+### A dedicated Gateway
+
+A mail server usually needs its own public IP (for the PTR record and IP
+reputation), so a Gateway per release is often the better fit:
+
+```yaml
+service:
+  type: ClusterIP
+gatewayApi:
+  enabled: true
+  gateway:
+    create: true
+    gatewayClassName: eg
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt   # issues web.certificateRefs
+    web:
+      hostname: mail.example.org
+      certificateRefs:
+        - name: mail-example-org-tls
+  httpRoute:
+    hostnames: [mail.example.org]
+```
+
+This creates listeners `web` (HTTPS 443, for the HTTPRoute) and `smtp`,
+`submissions`, `imaps`, `pop3s`, `sieve`. Stalwart's own `https` port is not
+routed by default, because the web listener uses 443.
+
+### Client IPs and the PROXY protocol
+
+A Gateway proxies connections, so Stalwart sees the proxy's address. SMTP
+needs the real client IP for SPF, DNSBLs, rate limits and auto-ban. So:
+
+1. Enable the PROXY protocol from the Gateway to the backend. This is
+   implementation-specific, e.g. an Envoy Gateway `BackendTrafficPolicy` with
+   `proxyProtocol.version: V2` targeting the TCPRoutes.
+2. Set `features.proxyTrustedNetworks` to the proxy pods' CIDR (or configure
+   the *proxy trusted networks* in the WebUI). Stalwart only accepts the PROXY
+   header from these networks.
+3. For the HTTPRoute, set `features.http.clientIpSource: xForwardedFor`.
+
+Also keep the Gateway's own Service on `externalTrafficPolicy: Local`, usually
+through `gateway.infrastructure` or the GatewayClass parameters.
+
+### NetworkPolicy
+
+With `networkPolicy.enabled=true`, add the Gateway proxy pods to
+`networkPolicy.httpFrom` so the HTTPRoute can reach port 8080. If you restrict
+`networkPolicy.mailFrom`, include them there as well.
 
 ## Data store
 
@@ -519,6 +620,13 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `service.externalTrafficPolicy` | `Local` | Keep the client source IP |
 | `service.annotations` | `{}` | Cloud LB / PROXY protocol annotations |
 | `ingress.enabled` | `false` | Ingress for HTTP services |
+| `gatewayApi.enabled` | `false` | Gateway API resources (see [Gateway API](#gateway-api)) |
+| `gatewayApi.parentRefs` | `[]` | Gateway(s) the routes attach to |
+| `gatewayApi.listenerNames` | `{}` | Gateway listener name per mail port (default: port name) |
+| `gatewayApi.gateway.create` | `false` | Create a Gateway for this release |
+| `gatewayApi.httpRoute.enabled` | `true` | HTTPRoute to the HTTP Service |
+| `gatewayApi.tcpRoute.enabled` / `.ports` | `true` / all mail ports except `https` | TCPRoutes for the mail ports |
+| `gatewayApi.tlsRoute.enabled` / `.ports` | `false` / `[]` | TLSRoutes (SNI passthrough) |
 | `features.spamFilter` / `.exchange` / `.hsts` / `.imapPlainTextAuth` | `null` (unmanaged) | Feature toggles |
 | `features.prometheusMetrics.enabled` | `null` | Prometheus endpoint (+ basic auth) |
 | `features.http.clientIpSource` | `""` | `peer`, `xForwardedFor`, `forwarded` |
