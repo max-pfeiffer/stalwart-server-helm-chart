@@ -44,5 +44,27 @@ jobs:
           kubectl apply -f .github/ci/postgresql.yaml
           kubectl -n ci-db rollout status deployment/postgres --timeout=180s
 
+      # --skip-clean-up keeps each test namespace so the next step can still
+      # read the pods; ct only prints current logs, never the crashed ones.
       - name: Install and test
-        run: ct install --config ct.yaml --all
+        run: ct install --config ct.yaml --all --skip-clean-up
+
+      - name: Logs of restarted containers
+        if: always()
+        run: |
+          kubectl get pods -A -l app.kubernetes.io/name=stalwart -o json \
+            | jq -r '.items[] | .metadata.namespace as $ns | .metadata.name as $pod
+                | ((.status.initContainerStatuses // []) + (.status.containerStatuses // []))[]
+                | select(.restartCount > 0)
+                | [$ns, $pod, .name, .restartCount, (.lastState.terminated.exitCode // "-"), (.lastState.terminated.reason // "-")] | @tsv' \
+            > restarted.tsv
+          if [ ! -s restarted.tsv ]; then
+            echo "No container restarts."
+            exit 0
+          fi
+          while IFS=$'\t' read -r ns pod container restarts code reason; do
+            echo "::warning::$ns/$pod container $container restarted $restarts time(s), last exit code $code ($reason)"
+            echo "::group::$ns/$pod/$container (previous)"
+            kubectl -n "$ns" logs "$pod" -c "$container" --previous --timestamps || true
+            echo "::endgroup::"
+          done < restarted.tsv
