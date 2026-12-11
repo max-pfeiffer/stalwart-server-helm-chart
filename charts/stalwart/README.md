@@ -4,9 +4,13 @@ A production-oriented Helm chart for [Stalwart](https://stalw.art), an all-in-on
 mail and collaboration server (SMTP, IMAP, POP3, JMAP, ManageSieve, CalDAV,
 CardDAV, WebDAV).
 
-- **Chart version:** 0.1.0
+- **Chart version:** 0.2.0 <!-- x-release-please-version -->
 - **App version:** v1.2.4
-- **Kubernetes:** >= 1.27
+- **Kubernetes:** >= 1.27 (>= 1.30 for the `preStop` sleep, which is skipped
+  on older clusters)
+- **Helm:** >= 3.8 (OCI support) or Helm 4
+- **Optional:** Prometheus Operator (ServiceMonitor), Gateway API CRDs, an
+  external PostgreSQL/MySQL database
 
 ## How Stalwart v1 is configured
 
@@ -51,7 +55,8 @@ Argo CD and Flux can use the same OCI reference
 (`ghcr.io/max-pfeiffer/charts`, chart `stalwart`). For Argo CD, read the
 [GitOps](#gitops-argo-cd-helm-template) section first.
 
-Then follow the printed notes:
+`stalwart.publicUrl` is the public base URL used for OAuth/OIDC, JMAP
+discovery and passkeys. Then follow the printed notes:
 
 1. Port-forward the internal HTTP Service and open the WebUI:
    ```bash
@@ -209,6 +214,9 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
 
 ## Production checklist
 
+- **DNS records.** MX, A/AAAA for the mail hostname, SPF, DKIM, DMARC (and
+  optionally MTA-STS, TLS-RPT, autoconfig/autodiscover). Stalwart lists the
+  exact records per domain in the WebUI once the domain and DKIM keys exist.
 - **Outbound port 25.** Many clouds block it by default. Ask your provider to
   unblock it, or configure a smarthost relay in Stalwart.
 - **Reverse DNS.** Set the PTR record of the load balancer IP to your mail
@@ -233,8 +241,11 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
 - **Recovery admin.** It bypasses two-factor authentication. Disable it once
   a permanent administrator and an API key for the config Job exist; see
   [Securing the admin interface](#securing-the-admin-interface).
-- **Monitoring.** Enable Prometheus metrics in Stalwart, then set
-  `metrics.serviceMonitor.enabled=true`.
+- **Monitoring.** Enable the Prometheus endpoint
+  (`features.prometheusMetrics.enabled=true`, or in the WebUI), then set
+  `metrics.serviceMonitor.enabled=true`. With a password from
+  `features.prometheusMetrics`, the ServiceMonitor gets basic auth
+  automatically.
 - **NetworkPolicy.** `networkPolicy.enabled=true` restricts 8080 to the release
   itself and the peers in `networkPolicy.httpFrom` (ingress controller,
   Prometheus). Egress is open by default, because a mail server must reach
@@ -639,7 +650,8 @@ configPlan:
 ```
 
 Flux's helm-controller installs with the Helm SDK against the cluster, so
-`lookup` works there.
+`lookup` works there. Argo CD runs the config Job (a Helm hook) as a
+`PostSync` hook.
 
 ## Securing the admin interface
 
@@ -682,6 +694,39 @@ helm upgrade stalwart "$CHART" --version "$VERSION" -n mail --reuse-values \
 Only the WebUI/management API runs, and no mail is handled. Fix the problem,
 then upgrade again with `recoveryMode.enabled=false`.
 
+## Upgrading
+
+1. Read the [CHANGELOG](CHANGELOG.md) of every chart version in between, and
+   the Stalwart release notes if `appVersion` changes.
+2. Back up first (PVC snapshot or database backup); Stalwart may migrate its
+   schema on start.
+3. Upgrade with an explicit version and your values file:
+   ```bash
+   helm upgrade stalwart "$CHART" --version "$VERSION" -n mail -f values.yaml
+   ```
+   `--reuse-values` also works for small changes, but it doesn't pick up new
+   defaults from the chart.
+4. After a Stalwart upgrade that adds permissions, roll out once with
+   `stalwart.updateRolePermissions=true`, then set it back to `false`.
+
+`podManagementPolicy` and `persistence` can't be changed in place; see
+[Caveats](#caveats).
+
+## Uninstalling
+
+```bash
+helm uninstall stalwart -n mail
+```
+
+The data PVCs are kept (`Retain`). Delete them only when you no longer need
+the mail:
+
+```bash
+kubectl -n mail delete pvc -l app.kubernetes.io/instance=stalwart
+```
+
+An external database is never touched by the chart.
+
 ## Values
 
 See [`values.yaml`](values.yaml) for every option with comments. The main ones:
@@ -694,6 +739,7 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `autoscaling.enabled` | `false` | HPA (shared data store only) |
 | `podManagementPolicy` | `Parallel` | Immutable after install |
 | `minReadySeconds` / `preStopSleepSeconds` | `10` / `10` | Rollout pacing and connection draining |
+| `podAntiAffinityPreset` | `soft` | `soft`, `hard` or `""`; ignored when `affinity` is set |
 | `zoneSpread.enabled` | `true` | Spread across zones when >1 replica |
 | `service.enabled` | `true` | Public Service (disable for e.g. a background group) |
 | `dataStore.type` | `rocksdb` | `rocksdb`, `postgresql`, `mysql`, `custom` |
@@ -707,6 +753,7 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `stalwart.publicUrl` | `""` | `STALWART_PUBLIC_URL` |
 | `stalwart.hostnameFromPodName` | `true` | Set `STALWART_HOSTNAME` to the pod name |
 | `stalwart.role` / `stalwart.pushShard` | `""` | Cluster role and push shard |
+| `stalwart.updateRolePermissions` | `false` | Add new permissions to default roles (one rollout after an upgrade) |
 | `recoveryAdmin.enabled` | `true` | Set `STALWART_RECOVERY_ADMIN` |
 | `recoveryAdmin.password` | `""` (random) | Recovery admin password |
 | `recoveryAdmin.existingSecret` | `""` | Use an existing Secret |
@@ -716,6 +763,7 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `service.type` | `LoadBalancer` | Public Service type |
 | `service.externalTrafficPolicy` | `Local` | Keep the client source IP |
 | `service.annotations` | `{}` | Cloud LB / PROXY protocol annotations |
+| `service.loadBalancerSourceRanges` | `[]` | Restrict source IPs at the load balancer |
 | `ingress.enabled` | `false` | Ingress for HTTP services |
 | `gatewayApi.enabled` | `false` | Gateway API resources (see [Gateway API](#gateway-api)) |
 | `gatewayApi.parentRefs` | `[]` | Gateway(s) the routes attach to |
@@ -726,10 +774,11 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `gatewayApi.tlsRoute.enabled` / `.ports` | `false` / `[]` | TLSRoutes (SNI passthrough) |
 | `features.spamFilter` / `.exchange` / `.hsts` / `.imapPlainTextAuth` | `null` (unmanaged) | Feature toggles |
 | `features.prometheusMetrics.enabled` | `null` | Prometheus endpoint (+ basic auth) |
-| `features.http.clientIpSource` | `""` | `peer`, `xForwardedFor`, `forwarded` |
+| `features.http.clientIpSource` / `.forwardedHops` | `""` | `peer`, `xForwardedFor`, `forwarded`; trusted proxy hops |
 | `features.hostname` / `features.defaultDomain` | `""` | Server hostname and default domain (set together) |
 | `features.proxyTrustedNetworks` | `[]` | PROXY protocol trusted CIDRs |
 | `features.manageListeners` | `false` | Create/delete listeners from `ports.*.enabled` |
+| `configPlan.enabled` | `true` | Run the config Job (only if the plan is not empty) |
 | `configPlan.extraOperations` | `[]` | Raw `stalwart-cli apply` operations |
 | `configPlan.reloadSettings` | `true` | Reload settings after applying |
 | `configPlan.auth.existingSecret` | `""` | Secret with `STALWART_TOKEN` for the Job |
@@ -740,20 +789,17 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `resources` | 250m/512Mi req, 2Gi mem limit | Container resources |
 | `podDisruptionBudget.enabled` | `true` | Create a PDB |
 | `networkPolicy.enabled` | `false` | Create a NetworkPolicy |
+| `networkPolicy.httpFrom` / `.mailFrom` | `[]` | Peers allowed on 8080 / on the public ports (empty: everyone) |
+| `networkPolicy.allowAllEgress` / `.extraEgress` | `true` / `[]` | Open egress, or DNS/SMTP/443/DB plus extra rules |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator ServiceMonitor |
 
 ## Testing
 
+After installing, check that Stalwart is ready through the HTTP Service:
+
 ```bash
-helm lint charts/stalwart --strict
-helm unittest --strict charts/stalwart   # template unit tests (helm-unittest plugin)
-helm test stalwart -n mail   # checks /healthz/ready through the HTTP Service
+helm test stalwart -n mail   # GET /healthz/ready
 ```
 
-The unit tests in `tests/` cover every validation guard, the rendered feature
-plan, the Gateway API resources, the HA defaults of the StatefulSet, Secret
-reuse on upgrade (`lookup`) and the security warnings in the install notes.
-Install the plugin with
-`helm plugin install https://github.com/helm-unittest/helm-unittest.git`
-(add `--verify=false` on Helm 4). CI runs them on every push, then installs
-the chart with every file in `ci/` on a kind cluster.
+For chart development (lint, unit tests, CI), see the
+[repository README](https://github.com/max-pfeiffer/stalwart-server-helm-chart#development).

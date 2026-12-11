@@ -1,40 +1,58 @@
 # stalwart-server-helm-chart
 
 A production-oriented Helm chart for the [Stalwart](https://stalw.art) mail and
-collaboration server.
+collaboration server (SMTP, IMAP, POP3, JMAP, ManageSieve, CalDAV, CardDAV,
+WebDAV).
 
-It is published as a signed OCI chart on GitHub Container Registry:
+- Single node on embedded RocksDB, or a multi-node cluster on PostgreSQL/MySQL
+- `restricted` Pod Security Standard, no default passwords, client IP
+  preservation for SMTP
+- Optional Ingress, Gateway API (HTTP and TCP routes), NetworkPolicy,
+  ServiceMonitor, HPA
+- Declarative Stalwart settings (listeners, spam filter, ...) through a
+  `stalwart-cli apply` hook Job
+
+## Installing
+
+Requires Kubernetes >= 1.27 and Helm >= 3.8 (OCI support) or Helm 4. The chart
+is published as a cosign-signed OCI artifact on GitHub Container Registry:
 
 ```bash
 helm install stalwart oci://ghcr.io/max-pfeiffer/charts/stalwart \
-  --version <version> --namespace mail --create-namespace
+  --version <version> --namespace mail --create-namespace \
+  --set stalwart.publicUrl=https://mail.example.org
 ```
 
 Versions are listed on the
 [releases page](https://github.com/max-pfeiffer/stalwart-server-helm-chart/releases).
-
-See [charts/stalwart/README.md](charts/stalwart/README.md) for configuration,
-the production checklist and clustering.
+The [chart README](charts/stalwart/README.md) covers the first setup,
+configuration, the production checklist, high availability, upgrading and
+signature verification.
 
 ## Development
 
 ```bash
-helm lint charts/stalwart --strict
+helm plugin install https://github.com/helm-unittest/helm-unittest.git  # once; add --verify=false on Helm 4
+.github/scripts/chart-checks.sh charts/stalwart   # helm lint (all ci/ values) + unit tests
 helm template test charts/stalwart -f charts/stalwart/ci/hardened-values.yaml
 ```
 
-CI ([.github/workflows/lint-test.yaml](.github/workflows/lint-test.yaml)) runs
-`helm lint` and the helm-unittest suites on Helm 3 and Helm 4
-([.github/scripts/chart-checks.sh](.github/scripts/chart-checks.sh), also used
-by the release), then kubeconform, `ct lint`, and `ct install` on a kind cluster
-for every value file in `charts/stalwart/ci/`, including an install against a
-real PostgreSQL.
+Unit tests live in `charts/stalwart/tests/`; each file in `charts/stalwart/ci/`
+is a values set that CI lints, validates and installs.
+
+CI ([lint-test.yaml](.github/workflows/lint-test.yaml)) runs on every pull
+request and push to `main`:
+
+- `helm lint` and the helm-unittest suites on Helm 3 (bundled with Argo CD and
+  Flux) and Helm 4, via [chart-checks.sh](.github/scripts/chart-checks.sh);
+- kubeconform, `ct lint`, and `ct install` on a kind cluster for every
+  `ci/` values file, including Gateway API CRDs and a real PostgreSQL.
 
 ## Releasing
 
 Releases are automated with
 [release-please](https://github.com/googleapis/release-please)
-([.github/workflows/release.yaml](.github/workflows/release.yaml)):
+([release.yaml](.github/workflows/release.yaml)):
 
 1. Pull requests are squash-merged, and their titles must follow
    [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`,
@@ -52,19 +70,15 @@ Releases are automated with
    - pulls it back and checks the digest, `helm template` and the documented
      `cosign verify` command.
 
-CI runs lint and the unit tests on Helm 3 (bundled with Argo CD and Flux) and
-Helm 4, and the install tests on a kind cluster. Require these checks for
-`main` in the repository ruleset, so a release PR can't be merged red:
-`Helm v3.22.2`, `Helm v4.3.2`, `lint-test` and `Conventional PR title`.
-
 `appVersion` (the Stalwart version) is not touched by release-please; update it
-together with the image tag in a `feat:` or `fix:` PR.
+together with the version in the chart README in a `feat:` or `fix:` PR.
 
-The release workflow needs a GitHub App (so CI runs on the release PR) with
-*Contents* and *Pull requests* write access, installed on this repository,
-and its credentials as the repository secrets `RELEASE_BOT_CLIENT_ID` and
-`RELEASE_BOT_PRIVATE_KEY`.
+Repository setup:
 
-## License
-
-MIT
+- Require these checks for `main` in the repository ruleset, so a release PR
+  can't be merged red: `Helm v3.22.2`, `Helm v4.3.2`, `lint-test` and
+  `Conventional PR title`. The first two are the Helm versions in the CI
+  matrix; update the ruleset when you bump them.
+- A GitHub App (so CI runs on the release PR) with *Contents* and *Pull
+  requests* write access, installed on this repository, and its credentials as
+  the repository secrets `RELEASE_BOT_CLIENT_ID` and `RELEASE_BOT_PRIVATE_KEY`.
