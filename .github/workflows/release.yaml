@@ -121,7 +121,8 @@ jobs:
         run: |
           ref="$CHART_REPOSITORY/$CHART"
           mkdir -p verify
-          helm pull "$ref" --version "$VERSION" --destination verify | tee verify.log
+          # Helm 3 prints Pulled/Digest to stderr, Helm 4 to stdout
+          helm pull "$ref" --version "$VERSION" --destination verify 2>&1 | tee verify.log
           test "$(sed -n 's/^Digest: //p' verify.log)" = "$(cat digest.txt)" \
             || { echo "::error::tag $VERSION does not point to the signed digest"; exit 1; }
           helm show chart "$ref" --version "$VERSION"
