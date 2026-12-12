@@ -260,6 +260,11 @@ spec:
               mountPath: {{ include "stalwart.dbTlsMountPath" . }}/client
               readOnly: true
             {{- end }}
+            {{- range .Values.certificates }}
+            - name: certificate-{{ .name }}
+              mountPath: {{ include "stalwart.certificateMountPath" . }}
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -294,6 +299,20 @@ spec:
           secret:
             secretName: {{ $db.tls.clientCertSecret.name }}
             defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+        {{- range .Values.certificates }}
+        - name: certificate-{{ .name }}
+          secret:
+            secretName: {{ .secretName }}
+            defaultMode: 0440
+            # Optional by default: a certificate that is not issued yet (e.g. a
+            # pending cert-manager order) must not keep Stalwart from starting.
+            optional: {{ ne .optional false }}
             items:
               - key: tls.crt
                 path: tls.crt

@@ -144,9 +144,13 @@ an NDJSON plan, followed by `Action/ReloadSettings`.
 The chart renders the `features` values into such a plan. A
 `post-install,post-upgrade` hook Job applies it:
 
-1. It waits until `/healthz/ready` succeeds.
-2. It runs `stalwart-cli apply --file plan.ndjson` (image `stalwartlabs/cli`).
-3. It runs `stalwart-cli create Action/ReloadSettings --json {}`, so no restart is needed.
+1. With `certificates`, it waits until the certificate Secrets exist (see
+   [Certificates from Secrets](#certificates-from-secrets)).
+2. It waits until `/healthz/ready` succeeds.
+3. It runs `stalwart-cli apply --file plan.ndjson` (image `stalwartlabs/cli`).
+4. It runs `stalwart-cli create Action/ReloadSettings --json {}`, so no restart is needed.
+5. With `certificates`, it runs `stalwart-cli create Action/ReloadTlsCertificates --json {}`,
+   so new or changed certificates are loaded without a restart.
 
 ```yaml
 features:
@@ -228,6 +232,8 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
   needed.
 - **TLS.** Stalwart provisions certificates itself through ACME (TLS-ALPN-01
   on 443, or DNS-01). HTTP-01 needs port 80, which has no default listener.
+  To use certificates issued in Kubernetes instead, e.g. by cert-manager, see
+  [Certificates from Secrets](#certificates-from-secrets).
 - **Ingress or Gateway API (optional).** Use `ingress.*` to serve the WebUI,
   JMAP and CalDAV/CardDAV through your ingress controller with cert-manager.
   The backend is the plain-HTTP listener. An Ingress can't carry the mail
@@ -253,6 +259,52 @@ are kept for `configPlan.ttlSecondsAfterFinished`.
   443 and the database port are allowed; a cluster also needs its in-memory
   store and coordinator (e.g. Redis 6379, NATS 4222, Kafka 9092) in
   `networkPolicy.extraEgress`, or the nodes can't coordinate.
+
+## Certificates from Secrets
+
+`certificates` mounts TLS Secrets (type `kubernetes.io/tls`, e.g. from
+cert-manager) and registers each one as a Stalwart `Certificate` through the
+config Job. The plan references the mounted files
+(`{"@type": "File", "filePath": ...}`), so the private key never ends up in the
+plan or in the DataStore.
+
+```yaml
+features:
+  hostname: mail.example.org     # needed for a default certificate
+  defaultDomain: example.org
+certificates:
+  - name: mail                   # mounted at /etc/stalwart/certs/mail
+    secretName: mail-example-org-tls
+    default: true                # SystemSettings.defaultCertificateId
+podAnnotations:                  # restart on renewal, e.g. with Reloader
+  secret.reloader.stakater.com/reload: mail-example-org-tls
+```
+
+- **Idempotent.** The Job matches the Certificate on its file reference, so
+  every install and upgrade updates the same object instead of adding one.
+- **Waiting for issuance.** The Secret is mounted with `optional: true` by
+  default, so a certificate that is not issued yet does not keep Stalwart
+  from starting. The config Job waits until all certificate files exist
+  before applying. If it had to wait, it waits
+  `configPlan.certificateSyncSeconds` (90) more, so the kubelet has synced the
+  new Secret into the Stalwart pods too. The wait counts against
+  `configPlan.activeDeadlineSeconds` (900) and Helm's `--timeout` (default
+  5m), so raise `--timeout` on a first install whose certificate is not
+  issued yet. Set `optional: false` to keep Stalwart from starting until the
+  Secret exists.
+- **Loading.** After applying, the Job runs `Action/ReloadTlsCertificates`, so
+  a new or changed certificate is used without a restart.
+- **Name length.** `name` is a DNS label of at most 51 characters, because the
+  volume `certificate-<name>` must fit in 63.
+- **Default certificate.** At most one entry can be `default: true`. It is used
+  for connections without a matching SNI name and needs `features.hostname` and
+  `features.defaultDomain`, because Stalwart validates SystemSettings as a
+  whole.
+- **Renewal.** Stalwart reads the files when it loads the certificates and does
+  not watch them. Restart the pods after a renewal (e.g.
+  [Reloader](https://github.com/stakater/Reloader) with the annotation above)
+  or run `stalwart-cli create Action/ReloadTlsCertificates`.
+- Disable Stalwart's own ACME for these names, or the two compete.
 
 ## Gateway API
 
@@ -783,6 +835,8 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `configPlan.reloadSettings` | `true` | Reload settings after applying |
 | `configPlan.auth.existingSecret` | `""` | Secret with `STALWART_TOKEN` for the Job |
 | `configPlan.image.tag` | `2.0.1` | stalwart-cli image |
+| `configPlan.certificateSyncSeconds` | `90` | Extra wait after the `certificates` Secrets appeared |
+| `certificates` | `[]` | TLS Secrets to mount and register as Stalwart Certificates (see [Certificates from Secrets](#certificates-from-secrets)) |
 | `persistence.enabled` | `auto` | PVC for local stores only; `true`/`false` to force |
 | `persistence.size` | `20Gi` | PVC size |
 | `persistence.retentionPolicy` | `Retain`/`Retain` | PVC retention |

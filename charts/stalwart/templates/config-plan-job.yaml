@@ -2,12 +2,22 @@
 {{- $cp := .Values.configPlan }}
 {{- $url := printf "http://%s:%d" (include "stalwart.httpServiceName" .) (int .Values.httpService.port) }}
 {{- $apply := concat $cp.command (list "apply" "--file" "/plan/plan.ndjson") $cp.extraArgs }}
-{{- /* create needs an input source even for field-less objects */}}
-{{- $reload := concat $cp.command (list "create" "Action/ReloadSettings" "--json" "{}") }}
+{{- /* CLI steps in order: all but the last run as init containers, the last
+       one as the main container. create needs an input source even for
+       field-less objects, hence --json {}. */}}
+{{- $steps := list (dict "name" "apply" "command" $apply) }}
+{{- if $cp.reloadSettings }}
+{{- $steps = append $steps (dict "name" "reload-settings" "command" (concat $cp.command (list "create" "Action/ReloadSettings" "--json" "{}"))) }}
+{{- end }}
+{{- if .Values.certificates }}
+{{- $steps = append $steps (dict "name" "reload-certificates" "command" (concat $cp.command (list "create" "Action/ReloadTlsCertificates" "--json" "{}"))) }}
+{{- end }}
 # Applies the feature plan with stalwart-cli after every install/upgrade:
-#   1. wait until Stalwart reports ready
-#   2. stalwart-cli apply --file plan.ndjson
-#   3. stalwart-cli create Action/ReloadSettings --json {} (optional)
+#   1. wait until the certificate Secrets exist (only with `certificates`)
+#   2. wait until Stalwart reports ready
+#   3. stalwart-cli apply --file plan.ndjson
+#   4. stalwart-cli create Action/ReloadSettings --json {} (optional)
+#   5. stalwart-cli create Action/ReloadTlsCertificates --json {} (only with `certificates`)
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -59,6 +69,49 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
+        {{- with .Values.certificates }}
+        # The Secrets are mounted optionally and appear once they are issued
+        # (e.g. by cert-manager). Applying earlier would fail the hook and with
+        # it the release. If they had to be waited for, give the kubelet on the
+        # Stalwart nodes time to sync them into the pods as well.
+        - name: wait-for-certificates
+          image: {{ $.Values.dataStore.waitForDatabase.image }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              missing() {
+                for f in {{ range . }}{{ include "stalwart.certificateMountPath" . }}/tls.crt {{ include "stalwart.certificateMountPath" . }}/tls.key {{ end }}; do
+                  [ -s "$f" ] || { echo "waiting for $f ..."; return 0; }
+                done
+                return 1
+              }
+              if missing; then
+                while missing; do sleep 10; done
+                echo "certificates present, waiting {{ $cp.certificateSyncSeconds }}s for the Stalwart pods to see them"
+                sleep {{ $cp.certificateSyncSeconds }}
+              fi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            {{- range . }}
+            - name: certificate-{{ .name }}
+              mountPath: {{ include "stalwart.certificateMountPath" . }}
+              readOnly: true
+            {{- end }}
+        {{- end }}
         - name: wait-for-stalwart
           image: {{ .Values.dataStore.waitForDatabase.image }}
           imagePullPolicy: IfNotPresent
@@ -83,23 +136,18 @@ spec:
               memory: 16Mi
             limits:
               memory: 32Mi
-        {{- if $cp.reloadSettings }}
-        - name: apply
+        {{- range initial $steps }}
+        - name: {{ .name }}
           command:
-            {{- toYaml $apply | nindent 12 }}
-          {{- include "stalwart.configJobContainerCommon" . | nindent 10 }}
+            {{- toYaml .command | nindent 12 }}
+          {{- include "stalwart.configJobContainerCommon" $ | nindent 10 }}
         {{- end }}
       containers:
-        {{- if $cp.reloadSettings }}
-        - name: reload-settings
+        {{- with last $steps }}
+        - name: {{ .name }}
           command:
-            {{- toYaml $reload | nindent 12 }}
-          {{- include "stalwart.configJobContainerCommon" . | nindent 10 }}
-        {{- else }}
-        - name: apply
-          command:
-            {{- toYaml $apply | nindent 12 }}
-          {{- include "stalwart.configJobContainerCommon" . | nindent 10 }}
+            {{- toYaml .command | nindent 12 }}
+          {{- include "stalwart.configJobContainerCommon" $ | nindent 10 }}
         {{- end }}
       volumes:
         - name: plan
@@ -111,4 +159,16 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+        {{- range .Values.certificates }}
+        - name: certificate-{{ .name }}
+          secret:
+            secretName: {{ .secretName }}
+            defaultMode: 0440
+            optional: true
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
 {{- end }}
