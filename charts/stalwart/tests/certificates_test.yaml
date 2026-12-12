@@ -1,0 +1,198 @@
+suite: certificates
+release:
+  name: mail
+  namespace: stalwart
+tests:
+  - it: mounts each certificate Secret optionally
+    template: templates/statefulset.yaml
+    set:
+      certificates:
+        - name: mail
+          secretName: mail-tls
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: certificate-mail
+            secret:
+              secretName: mail-tls
+              defaultMode: 0440
+              optional: true
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: certificate-mail
+            mountPath: /etc/stalwart/certs/mail
+            readOnly: true
+
+  - it: mounts the Secret as required with optional false
+    template: templates/statefulset.yaml
+    set:
+      certificates:
+        - name: mail
+          secretName: mail-tls
+          optional: false
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: certificate-mail
+            secret:
+              secretName: mail-tls
+              defaultMode: 0440
+              optional: false
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
+
+  - it: registers the certificate from the mounted files
+    template: templates/config-plan-secret.yaml
+    set:
+      certificates:
+        - name: mail
+          secretName: mail-tls
+    asserts:
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '\{"@type":"upsert","matchOn":\["certificate"\],"object":"Certificate","value":\{"certificate-mail":\{"certificate":\{"@type":"File","filePath":"/etc/stalwart/certs/mail/tls.crt"\},"privateKey":\{"@type":"File","filePath":"/etc/stalwart/certs/mail/tls.key"\}\}\}\}'
+      - notMatchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: defaultCertificateId
+
+  - it: sets the default certificate in SystemSettings after registering it
+    template: templates/config-plan-secret.yaml
+    set:
+      features.hostname: mail.example.org
+      features.defaultDomain: example.org
+      certificates:
+        - name: mail
+          secretName: mail-tls
+          default: true
+    asserts:
+      - matchRegex:
+          path: stringData["plan.ndjson"]
+          pattern: '"object":"Certificate"[^\n]*\n[^\n]*"defaultCertificateId":"#certificate-mail","defaultDomainId":"#default-domain"'
+
+  - it: waits in the config Job until the certificate files exist
+    template: templates/config-plan-job.yaml
+    set:
+      certificates:
+        - name: mail
+          secretName: mail-tls
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-certificates
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'for f in /etc/stalwart/certs/mail/tls.crt /etc/stalwart/certs/mail/tls.key ;'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'sleep 90'
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: certificate-mail
+            mountPath: /etc/stalwart/certs/mail
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: certificate-mail
+            secret:
+              secretName: mail-tls
+              defaultMode: 0440
+              optional: true
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
+
+  - it: uses configPlan.certificateSyncSeconds after waiting
+    template: templates/config-plan-job.yaml
+    set:
+      configPlan.certificateSyncSeconds: 30
+      certificates:
+        - name: mail
+          secretName: mail-tls
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'sleep 30'
+
+  - it: reloads the TLS certificates after applying
+    template: templates/config-plan-job.yaml
+    set:
+      certificates:
+        - name: mail
+          secretName: mail-tls
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[2].name
+          value: apply
+      - equal:
+          path: spec.template.spec.initContainers[3].name
+          value: reload-settings
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: reload-certificates
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: [stalwart-cli, create, Action/ReloadTlsCertificates, --json, "{}"]
+
+  - it: reloads the TLS certificates without reloadSettings
+    template: templates/config-plan-job.yaml
+    set:
+      configPlan.reloadSettings: false
+      certificates:
+        - name: mail
+          secretName: mail-tls
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[2].name
+          value: apply
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 3
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: reload-certificates
+
+  - it: does not wait for or reload certificates without certificates
+    template: templates/config-plan-job.yaml
+    set:
+      features.spamFilter: true
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-stalwart
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: reload-settings
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: certificate-mail
+          any: true
+
+  - it: accepts a name of 51 characters, the volume name has 63
+    template: templates/statefulset.yaml
+    set:
+      certificates:
+        - name: a123456789b123456789c123456789d123456789e123456789f
+          secretName: mail-tls
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: certificate-a123456789b123456789c123456789d123456789e123456789f
+            mountPath: /etc/stalwart/certs/a123456789b123456789c123456789d123456789e123456789f
+            readOnly: true

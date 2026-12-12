@@ -232,3 +232,48 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "set service.enabled=true"
+
+  - it: fails for a default certificate without hostname and default domain
+    set:
+      certificates:
+        - name: mail
+          secretName: mail-tls
+          default: true
+    asserts:
+      - failedTemplate:
+          errorPattern: a default certificate needs features.hostname
+
+  - it: fails for two default certificates
+    set:
+      features.hostname: mail.example.org
+      features.defaultDomain: example.org
+      certificates:
+        - name: a
+          secretName: a-tls
+          default: true
+        - name: b
+          secretName: b-tls
+          default: true
+    asserts:
+      - failedTemplate:
+          errorPattern: only one certificate can be the default
+
+  - it: fails for duplicate names
+    set:
+      certificates:
+        - name: mail
+          secretName: a-tls
+        - name: mail
+          secretName: b-tls
+    asserts:
+      - failedTemplate:
+          errorPattern: is used more than once
+
+  - it: fails for a certificate name longer than 51 characters
+    set:
+      certificates:
+        - name: a123456789b123456789c123456789d123456789e123456789f1
+          secretName: mail-tls
+    asserts:
+      - failedTemplate:
+          errorPattern: "certificates/0/name"

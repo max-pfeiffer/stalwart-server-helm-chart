@@ -215,6 +215,13 @@ NetworkListener definitions per chart port name.
 {{- end }}
 
 {{/*
+Mount path of a certificate from `certificates` (called with the list entry).
+*/}}
+{{- define "stalwart.certificateMountPath" -}}
+/etc/stalwart/certs/{{ .name }}
+{{- end }}
+
+{{/*
 Declarative plan (NDJSON) applied by the config Job. One operation per line.
 Empty when nothing is managed.
 */}}
@@ -263,9 +270,24 @@ Empty when nothing is managed.
 {{- end -}}
 {{- $ops = append $ops (dict "@type" "update" "object" "Metrics" "value" (dict "prometheus" $prom)) -}}
 {{- end -}}
+{{- /* Certificates from mounted Secrets. Matched on the file reference of
+       the certificate, which is stable, so every run updates the same
+       object. Stalwart reads the files when it loads the certificates. */ -}}
+{{- $defaultCert := "" -}}
+{{- range .Values.certificates -}}
+{{- $path := include "stalwart.certificateMountPath" . -}}
+{{- $cert := dict "certificate" (dict "@type" "File" "filePath" (printf "%s/tls.crt" $path)) "privateKey" (dict "@type" "File" "filePath" (printf "%s/tls.key" $path)) -}}
+{{- $ops = append $ops (dict "@type" "upsert" "object" "Certificate" "matchOn" (list "certificate") "value" (dict (printf "certificate-%s" .name) $cert)) -}}
+{{- if .default -}}
+{{- $defaultCert = printf "#certificate-%s" .name -}}
+{{- end -}}
+{{- end -}}
 {{- /* SystemSettings is validated as a whole: defaultHostname and
        defaultDomainId are required, so they go into the same update. */ -}}
 {{- $sys := dict -}}
+{{- with $defaultCert -}}
+{{- $_ := set $sys "defaultCertificateId" . -}}
+{{- end -}}
 {{- with $f.hostname -}}
 {{- $_ := set $sys "defaultHostname" . -}}
 {{- end -}}
@@ -478,6 +500,21 @@ Validate values that would otherwise produce a broken deployment.
 {{- if not (has . (list "peer" "xForwardedFor" "forwarded")) }}
 {{- fail (printf "features.http.clientIpSource must be peer, xForwardedFor or forwarded (got %q)" .) }}
 {{- end }}
+{{- end }}
+{{- $names := list -}}
+{{- $defaults := 0 -}}
+{{- range .Values.certificates }}
+{{- if has .name $names }}
+{{- fail (printf "certificates: name %q is used more than once" .name) }}
+{{- end }}
+{{- $names = append $names .name -}}
+{{- if .default }}{{ $defaults = add1 $defaults }}{{ end -}}
+{{- end }}
+{{- if gt $defaults 1 }}
+{{- fail "certificates: only one certificate can be the default" }}
+{{- end }}
+{{- if and (gt $defaults 0) (not .Values.features.hostname) }}
+{{- fail "certificates: a default certificate needs features.hostname and features.defaultDomain, Stalwart validates SystemSettings as a whole" }}
 {{- end }}
 {{- if or (and .Values.features.hostname (not .Values.features.defaultDomain)) (and .Values.features.defaultDomain (not .Values.features.hostname)) }}
 {{- fail "features.hostname and features.defaultDomain must be set together: Stalwart requires both in SystemSettings." }}

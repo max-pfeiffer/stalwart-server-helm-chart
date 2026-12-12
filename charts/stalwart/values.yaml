@@ -314,8 +314,14 @@ configPlan:
     - stalwart-cli
   # -- UID of the CLI image's non-root user.
   runAsUser: 65532
-  # -- Give up after this many seconds (includes waiting for Stalwart).
+  # -- Give up after this many seconds (includes waiting for Stalwart and for
+  # the `certificates` Secrets). Helm also waits at most `--timeout` (default
+  # 5m) for the hook, so raise both if issuing a certificate takes longer.
   activeDeadlineSeconds: 900
+  # -- If the Job had to wait for `certificates` Secrets, wait this many
+  # seconds more before applying, so the kubelet has synced them into the
+  # Stalwart pods (sync period about 1m). Not used when they already exist.
+  certificateSyncSeconds: 90
   # -- Retries.
   backoffLimit: 3
   # -- Keep failed Jobs this long for debugging.
@@ -742,6 +748,30 @@ autoscaling:
 dnsPolicy: ""
 # -- DNS config.
 dnsConfig: {}
+
+# -- TLS certificates for the mail protocols and HTTPS from Kubernetes Secrets
+# of type kubernetes.io/tls (keys tls.crt and tls.key), e.g. issued by
+# cert-manager. Each Secret is mounted at /etc/stalwart/certs/<name> and
+# registered as a Stalwart Certificate by the config Job, which reads the
+# files (`{"@type": "File"}`), so the key is never stored in the plan. The
+# volume is optional by default, so Stalwart starts while the certificate is
+# not issued yet; the config Job waits for the Secrets (see
+# `configPlan.certificateSyncSeconds`) and runs `Action/ReloadTlsCertificates`
+# after applying. Stalwart does not watch the files: after a renewal, restart
+# the pods (e.g. with Reloader and the annotation
+# `secret.reloader.stakater.com/reload` in `podAnnotations`) or run
+# `stalwart-cli create Action/ReloadTlsCertificates`.
+certificates: []
+#  - # -- Name, a DNS label of at most 51 characters. Mount path and plan key.
+#    name: mail
+#    # -- Secret of type kubernetes.io/tls in the release namespace.
+#    secretName: mail-example-org-tls
+#    # -- Use it as SystemSettings.defaultCertificateId, the certificate for
+#    # connections without a matching SNI name. At most one; needs
+#    # features.hostname and features.defaultDomain.
+#    default: true
+#    # -- Mount the Secret optionally (default true).
+#    optional: true
 
 # -- Extra volumes.
 extraVolumes: []
