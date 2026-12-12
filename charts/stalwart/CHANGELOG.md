@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/max-pfeiffer/stalwart-server-helm-chart/compare/v0.2.0...v0.3.0) (2026-12-12)
+
+
+### Features
+
+* mount TLS certificates from Kubernetes Secrets ([86b1589](https://github.com/max-pfeiffer/stalwart-server-helm-chart/commit/86b1589fded64bb66fa9d8edabf96839d60da7de))
+* mount TLS certificates from Kubernetes Secrets ([aa4523f](https://github.com/max-pfeiffer/stalwart-server-helm-chart/commit/aa4523f666499ff6b78ff3cdf4867ed2def4f935))
+
+
+### Documentation
+
+* updated documentation ([523bad5](https://github.com/max-pfeiffer/stalwart-server-helm-chart/commit/523bad536fc10609da9f5057587c3e7f852c2409))
+* updated documentation ([900e950](https://github.com/max-pfeiffer/stalwart-server-helm-chart/commit/900e950372daeb6847f9fb76272a81e67953f06f))
+
 ## [0.2.0](https://github.com/max-pfeiffer/stalwart-server-helm-chart/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 

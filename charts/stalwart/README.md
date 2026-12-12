@@ -4,7 +4,7 @@ A production-oriented Helm chart for [Stalwart](https://stalw.art), an all-in-on
 mail and collaboration server (SMTP, IMAP, POP3, JMAP, ManageSieve, CalDAV,
 CardDAV, WebDAV).
 
-- **Chart version:** 0.2.0 <!-- x-release-please-version -->
+- **Chart version:** 0.3.0 <!-- x-release-please-version -->
 - **App version:** v1.2.4
 - **Kubernetes:** >= 1.27 (>= 1.30 for the `preStop` sleep, which is skipped
   on older clusters)
@@ -32,7 +32,7 @@ workflow). The commands in this README use these two variables:
 
 ```bash
 CHART=oci://ghcr.io/max-pfeiffer/charts/stalwart
-VERSION=0.2.0  # x-release-please-version
+VERSION=0.3.0  # x-release-please-version
 
 helm install stalwart "$CHART" --version "$VERSION" \
   --namespace mail --create-namespace \
