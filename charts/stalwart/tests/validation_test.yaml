@@ -93,6 +93,15 @@ tests:
       - failedTemplate:
           errorPattern: "the feature Job needs credentials"
 
+  - it: requires credentials for a config Job with only extraPlanSecrets
+    set:
+      recoveryAdmin.enabled: false
+      configPlan.extraPlanSecrets:
+        - name: dnsbl-plan
+    asserts:
+      - failedTemplate:
+          errorPattern: "the feature Job needs credentials"
+
   - it: requires hostname and defaultDomain together
     set:
       features.hostname: mail.example.org

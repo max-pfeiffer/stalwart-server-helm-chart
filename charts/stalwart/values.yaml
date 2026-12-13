@@ -291,6 +291,18 @@ configPlan:
   #    value:
   #      dom-a:
   #        name: example.org
+  # -- Existing Secrets with additional plans in NDJSON, applied in this order
+  # after the plan above, each with its own `stalwart-cli apply`. For
+  # operations whose values must not be in the Helm values, e.g. a Secret
+  # rendered by External Secrets from a template. `key` defaults to
+  # `plan.ndjson`. Each plan is applied on its own: `#refs` resolve only within
+  # the same plan, and a `reconcile` deletes objects of its type created by any
+  # other plan. The Job waits until the Secrets exist (up to
+  # `activeDeadlineSeconds`). It runs only on install and upgrade, a changed
+  # Secret alone does not trigger it (with GitOps: sync again).
+  extraPlanSecrets: []
+  #  - name: stalwart-dnsbl-plan
+  #    key: plan.ndjson
   # -- Run `Action/ReloadSettings` after applying, so changes take effect
   # without a restart.
   reloadSettings: true

@@ -205,6 +205,33 @@ How the values behave:
           main: {name: example.org}
   ```
   The plan is stored in a Secret, so these operations may contain credentials.
+- **Secrets from outside the values.** `extraOperations` are part of the Helm
+  values, so with GitOps they end up in the repository. Operations with
+  credentials that Stalwart can't read from an environment variable (e.g. a
+  key inside a DNSBL zone expression) go into an existing Secret instead, as
+  an NDJSON plan with one operation per line. `configPlan.extraPlanSecrets`
+  applies each of them after the rendered plan, in order:
+  ```yaml
+  configPlan:
+    extraPlanSecrets:
+      - name: stalwart-dnsbl-plan   # e.g. rendered by External Secrets
+        key: plan.ndjson            # default
+  ```
+  - **Separate runs.** Each plan is a separate `stalwart-cli apply`. A
+    `#ref` resolves only within the same plan, so an extra plan can't refer
+    to objects of the rendered plan (such as `#default-domain`) by `#ref`.
+    A `reconcile` deletes every object of its type that is not in its own
+    plan, also those created by another plan: don't manage one object type
+    in two plans if one of them reconciles it (e.g. `NetworkListener` with
+    `features.manageListeners`).
+  - **Missing Secrets.** The Job waits until each Secret and key exists and
+    logs which one it waits for (`kubectl logs job/<release>-stalwart-apply-config -c wait-for-plan-secrets`).
+    It gives up after `configPlan.activeDeadlineSeconds` (900). Plain Helm
+    waits at most `--timeout` (default 5m) for the hook.
+  - **Changes.** The Job runs on every install and upgrade and then reads the
+    current Secrets. A changed Secret alone does not run it: with External
+    Secrets and GitOps, the Secret changes without a change in Git, so sync
+    or upgrade again to apply it.
 
 **Authentication.** By default the Job signs in with the chart-managed
 recovery admin. For production, create an API key in the WebUI, which needs the
@@ -830,8 +857,9 @@ See [`values.yaml`](values.yaml) for every option with comments. The main ones:
 | `features.hostname` / `features.defaultDomain` | `""` | Server hostname and default domain (set together) |
 | `features.proxyTrustedNetworks` | `[]` | PROXY protocol trusted CIDRs |
 | `features.manageListeners` | `false` | Create/delete listeners from `ports.*.enabled` |
-| `configPlan.enabled` | `true` | Run the config Job (only if the plan is not empty) |
+| `configPlan.enabled` | `true` | Run the config Job (only if the plan is not empty or `extraPlanSecrets` is set) |
 | `configPlan.extraOperations` | `[]` | Raw `stalwart-cli apply` operations |
+| `configPlan.extraPlanSecrets` | `[]` | Existing Secrets (`name`, `key` default `plan.ndjson`) with NDJSON plans, applied after the rendered plan |
 | `configPlan.reloadSettings` | `true` | Reload settings after applying |
 | `configPlan.auth.existingSecret` | `""` | Secret with `STALWART_TOKEN` for the Job |
 | `configPlan.image.tag` | `2.0.1` | stalwart-cli image |

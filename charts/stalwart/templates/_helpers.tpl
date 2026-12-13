@@ -329,12 +329,19 @@ Empty when nothing is managed.
 {{- end }}
 
 {{/*
-Whether the config Job runs.
+Whether the config Job runs: a rendered plan or at least one extra plan Secret.
 */}}
 {{- define "stalwart.configJobEnabled" -}}
-{{- if and .Values.configPlan.enabled (trim (include "stalwart.configPlan" .)) -}}
+{{- if and .Values.configPlan.enabled (or (trim (include "stalwart.configPlan" .)) .Values.configPlan.extraPlanSecrets) -}}
 true
 {{- end -}}
+{{- end }}
+
+{{/*
+Mount path of the extra plan Secret with the given index.
+*/}}
+{{- define "stalwart.extraPlanPath" -}}
+{{- printf "/plan-extra/%d" (int .) -}}
 {{- end }}
 
 {{/*
@@ -608,6 +615,11 @@ volumeMounts:
     subPath: share
   - name: tmp
     mountPath: /tmp
+  {{- range $index, $_ := .Values.configPlan.extraPlanSecrets }}
+  - name: extra-plan-{{ $index }}
+    mountPath: {{ include "stalwart.extraPlanPath" $index }}
+    readOnly: true
+  {{- end }}
 {{- end }}
 
 {{/*

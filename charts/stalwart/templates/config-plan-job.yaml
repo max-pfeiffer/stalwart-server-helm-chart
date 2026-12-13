@@ -1,11 +1,18 @@
 {{- if include "stalwart.configJobEnabled" . }}
 {{- $cp := .Values.configPlan }}
 {{- $url := printf "http://%s:%d" (include "stalwart.httpServiceName" .) (int .Values.httpService.port) }}
-{{- $apply := concat $cp.command (list "apply" "--file" "/plan/plan.ndjson") $cp.extraArgs }}
 {{- /* CLI steps in order: all but the last run as init containers, the last
        one as the main container. create needs an input source even for
-       field-less objects, hence --json {}. */}}
-{{- $steps := list (dict "name" "apply" "command" $apply) }}
+       field-less objects, hence --json {}. The rendered plan is skipped when
+       it is empty (only extraPlanSecrets). */}}
+{{- $steps := list }}
+{{- if trim (include "stalwart.configPlan" .) }}
+{{- $steps = append $steps (dict "name" "apply" "command" (concat $cp.command (list "apply" "--file" "/plan/plan.ndjson") $cp.extraArgs)) }}
+{{- end }}
+{{- range $index, $_ := $cp.extraPlanSecrets }}
+{{- $file := printf "%s/plan.ndjson" (include "stalwart.extraPlanPath" $index) }}
+{{- $steps = append $steps (dict "name" (printf "apply-extra-%d" $index) "command" (concat $cp.command (list "apply" "--file" $file) $cp.extraArgs)) }}
+{{- end }}
 {{- if $cp.reloadSettings }}
 {{- $steps = append $steps (dict "name" "reload-settings" "command" (concat $cp.command (list "create" "Action/ReloadSettings" "--json" "{}"))) }}
 {{- end }}
@@ -14,10 +21,12 @@
 {{- end }}
 # Applies the feature plan with stalwart-cli after every install/upgrade:
 #   1. wait until the certificate Secrets exist (only with `certificates`)
-#   2. wait until Stalwart reports ready
-#   3. stalwart-cli apply --file plan.ndjson
-#   4. stalwart-cli create Action/ReloadSettings --json {} (optional)
-#   5. stalwart-cli create Action/ReloadTlsCertificates --json {} (only with `certificates`)
+#   2. wait until the `extraPlanSecrets` exist (only with `extraPlanSecrets`)
+#   3. wait until Stalwart reports ready
+#   4. stalwart-cli apply --file plan.ndjson (only if the rendered plan is not empty)
+#   5. stalwart-cli apply --file <plan> for each of `extraPlanSecrets`, in order
+#   6. stalwart-cli create Action/ReloadSettings --json {} (optional)
+#   7. stalwart-cli create Action/ReloadTlsCertificates --json {} (only with `certificates`)
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -112,6 +121,44 @@ spec:
               readOnly: true
             {{- end }}
         {{- end }}
+        {{- with .Values.configPlan.extraPlanSecrets }}
+        # The Secrets are mounted optionally and appear once they exist, e.g.
+        # once External Secrets has created them (kubelet sync about 1m). A
+        # missing Secret or key would otherwise leave the pod in
+        # ContainerCreating without any log. Empty plans are not waited for.
+        - name: wait-for-plan-secrets
+          image: {{ $.Values.dataStore.waitForDatabase.image }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              {{- range $index, $secret := . }}
+              until [ -e {{ include "stalwart.extraPlanPath" $index }}/plan.ndjson ]; do
+                echo "waiting for key {{ $secret.key | default "plan.ndjson" }} of Secret {{ $secret.name }} ..."
+                sleep 10
+              done
+              {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            {{- range $index, $_ := . }}
+            - name: extra-plan-{{ $index }}
+              mountPath: {{ include "stalwart.extraPlanPath" $index }}
+              readOnly: true
+            {{- end }}
+        {{- end }}
         - name: wait-for-stalwart
           image: {{ .Values.dataStore.waitForDatabase.image }}
           imagePullPolicy: IfNotPresent
@@ -170,5 +217,16 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        {{- end }}
+        {{- /* Optional, wait-for-plan-secrets waits for them with a log line. */}}
+        {{- range $index, $secret := .Values.configPlan.extraPlanSecrets }}
+        - name: extra-plan-{{ $index }}
+          secret:
+            secretName: {{ $secret.name }}
+            defaultMode: 0440
+            optional: true
+            items:
+              - key: {{ $secret.key | default "plan.ndjson" }}
+                path: plan.ndjson
         {{- end }}
 {{- end }}
