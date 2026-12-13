@@ -76,3 +76,132 @@ tests:
           content:
             name: STALWART_USER
           any: true
+
+  - it: runs the Job for extraPlanSecrets alone and skips the empty rendered plan
+    template: templates/config-plan-job.yaml
+    set:
+      configPlan.extraPlanSecrets:
+        - name: dnsbl-plan
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.template.spec.initContainers[2].name
+          value: apply-extra-0
+      - equal:
+          path: spec.template.spec.initContainers[2].command
+          value: [stalwart-cli, apply, --file, /plan-extra/0/plan.ndjson]
+      - notContains:
+          path: spec.template.spec.initContainers
+          content:
+            name: apply
+          any: true
+
+  - it: applies extraPlanSecrets in order after the rendered plan
+    template: templates/config-plan-job.yaml
+    set:
+      features.spamFilter: true
+      configPlan.extraArgs: [--continue-on-error]
+      configPlan.extraPlanSecrets:
+        - name: first-plan
+        - name: second-plan
+          key: custom.ndjson
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[2].name
+          value: apply
+      - equal:
+          path: spec.template.spec.initContainers[3].command
+          value: [stalwart-cli, apply, --file, /plan-extra/0/plan.ndjson, --continue-on-error]
+      - equal:
+          path: spec.template.spec.initContainers[4].command
+          value: [stalwart-cli, apply, --file, /plan-extra/1/plan.ndjson, --continue-on-error]
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: reload-settings
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: extra-plan-1
+            secret:
+              secretName: second-plan
+              defaultMode: 0440
+              optional: true
+              items:
+                - key: custom.ndjson
+                  path: plan.ndjson
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: extra-plan-1
+            mountPath: /plan-extra/1
+            readOnly: true
+
+  - it: waits for missing extra plan Secrets with a log line
+    template: templates/config-plan-job.yaml
+    set:
+      configPlan.extraPlanSecrets:
+        - name: dnsbl-plan
+          key: custom.ndjson
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-plan-secrets
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'until \[ -e /plan-extra/0/plan\.ndjson \]'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'waiting for key custom\.ndjson of Secret dnsbl-plan'
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: extra-plan-0
+            mountPath: /plan-extra/0
+            readOnly: true
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: wait-for-stalwart
+      # Optional, otherwise a missing Secret leaves the pod in ContainerCreating
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: extra-plan-0
+            secret:
+              secretName: dnsbl-plan
+              defaultMode: 0440
+              optional: true
+              items:
+                - key: custom.ndjson
+                  path: plan.ndjson
+
+  - it: has no plan Secret wait without extraPlanSecrets
+    template: templates/config-plan-job.yaml
+    set:
+      features.spamFilter: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers
+          content:
+            name: wait-for-plan-secrets
+          any: true
+
+  - it: runs the last extra plan as the main container without reload steps
+    template: templates/config-plan-job.yaml
+    set:
+      configPlan.reloadSettings: false
+      configPlan.extraPlanSecrets:
+        - name: dnsbl-plan
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: apply-extra-0
+
+  - it: renders no Job for extraPlanSecrets when the Job is disabled
+    set:
+      configPlan.enabled: false
+      configPlan.extraPlanSecrets:
+        - name: dnsbl-plan
+    asserts:
+      - hasDocuments:
+          count: 0
