@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/max-pfeiffer/stalwart-server-helm-chart/compare/v0.3.0...v0.4.0) (2026-12-13)
+
+
+### Features
+
+* apply config plans from existing Secrets ([0dd828f](https://github.com/max-pfeiffer/stalwart-server-helm-chart/commit/0dd828f374b932c28790a30df92ffb5d0089af50))
+* apply config plans from existing Secrets ([1240790](https://github.com/max-pfeiffer/stalwart-server-helm-chart/commit/1240790b93ed24dc082616d69eff5cc53e259c38))
+
 ## [0.3.0](https://github.com/max-pfeiffer/stalwart-server-helm-chart/compare/v0.2.0...v0.3.0) (2026-12-12)
 
 
